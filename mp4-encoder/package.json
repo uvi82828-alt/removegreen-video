@@ -1,0 +1,8 @@
+{
+  "name": "removegreen-mp4-encoder",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/server.mjs" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "fastify": "^5.2.1" }
+}

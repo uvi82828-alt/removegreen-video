@@ -1,0 +1,54 @@
+name = "removegreen-video-api"
+main = "src/index.ts"
+compatibility_date = "2026-09-27"
+workers_dev = true
+account_id = "6618a19036fe38efc763ff042df29671"
+
+[[routes]]
+pattern = "removegreen.video/api/*"
+zone_name = "removegreen.video"
+
+[[routes]]
+pattern = "www.removegreen.video/api/*"
+zone_name = "removegreen.video"
+
+[vars]
+APP_BASE_URL = "https://removegreen.video"
+PAYPAL_MODE = "live"
+PAYPAL_PLAN_STARTER_MONTHLY = "P-0N376355FG095392RNLW77BQ"
+PAYPAL_PLAN_CREATOR_MONTHLY = "P-8ML95831VA7179612NLW77BY"
+PAYPAL_PLAN_PRO_MONTHLY = "P-82F16928T0919344FNLW77CA"
+ALLOWED_ORIGINS = "https://removegreen.video,http://localhost:3000,http://localhost:8787,http://localhost:8789"
+FEEDBACK_ENABLED = "true"
+FAL_GREEN_SCREEN_MODEL_ENDPOINT = "fal-ai/veed/video-background-removal/green-screen"
+FAL_FAST_MODEL_ENDPOINT = "fal-ai/veed/video-background-removal/fast"
+AI_PRICING_CONFIG = '{"aiEnhance":{"creditsPer5Seconds":13,"maxDurationSeconds":60},"aiVideo768":{"turboCreditsPer5Seconds":30,"extendCreditsPer5Seconds":55,"extendBaseCredits":60,"turboSeconds":15,"maxDurationSeconds":60},"aiVideo1080":{"turboCreditsPer5Seconds":60,"extendCreditsPer5Seconds":120,"extendBaseCredits":180,"turboSeconds":15,"maxDurationSeconds":60},"aiVideoPreview":{"creditsPer5Seconds":13,"durationSeconds":5,"maxDurationSeconds":5}}'
+UPLOAD_URL_TTL_SECONDS = "900"
+RESULT_TTL_HOURS = "24"
+ENCODER_URL = "https://mp4-encoder.removegreen.video"
+WEBM_ENCODER_URL = "https://encoder.removegreen.video"
+MODAL_WEBM_ENCODER_URL = "https://uvi82828--removegreen-video-encoder-webm-endpoint.us-east.modal.run"
+MODAL_MP4_ENCODER_URL = "https://uvi82828--removegreen-video-encoder-mp4-endpoint.us-east.modal.run"
+MODAL_CANARY_PERCENT = "100"
+# New WebM and configured MP4 jobs use Modal; VPS remains available for rollback.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "removegreen-video"
+database_id = "b704a695-1054-49f6-8679-0d60d4021456"
+
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "removegreen-video-temp"
+
+[[queues.producers]]
+binding = "AI_QUEUE"
+queue = "removegreen-ai-jobs"
+
+[[queues.consumers]]
+queue = "removegreen-ai-jobs"
+max_batch_size = 1
+max_batch_timeout = 30
+
+[triggers]
+crons = ["*/30 * * * *"]

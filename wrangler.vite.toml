@@ -1,0 +1,18 @@
+name = "removegreen-video-web"
+main = "src/worker.js"
+compatibility_date = "2026-09-27"
+account_id = "6618a19036fe38efc763ff042df29671"
+workers_dev = true
+[[routes]]
+pattern = "removegreen.video/*"
+zone_name = "removegreen.video"
+
+[[routes]]
+pattern = "www.removegreen.video/*"
+zone_name = "removegreen.video"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"

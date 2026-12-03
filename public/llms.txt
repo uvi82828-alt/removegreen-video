@@ -1,0 +1,18 @@
+# RemoveGreen.video
+
+RemoveGreen is a browser-first video green-screen remover. Standard Chroma Key processing is local; optional AI Green Screen Cleanup requires an upload and Credits.
+
+## Canonical pages
+- https://removegreen.video/
+- https://removegreen.video/remove-green-screen-from-video
+- https://removegreen.video/green-screen-video-remover
+- https://removegreen.video/chroma-key-online
+- https://removegreen.video/pricing
+- https://removegreen.video/docs/credits
+
+## Credits policy
+- Starter includes 200 monthly Credits; Creator includes 1,000; Pro includes 2,000.
+- Monthly Credits are valid during the current calendar month and unused Credits expire at month-end.
+- Same-month purchases and upgrades add to the current balance; they do not replace it.
+- At the next month rollover, the current active plan determines the new allowance.
+- Credits reserved for an active processing job remain protected until the job completes or fails.

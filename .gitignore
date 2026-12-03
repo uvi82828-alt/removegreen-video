@@ -1,0 +1,21 @@
+
+# Python build artifacts
+__pycache__/
+*.py[cod]
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Dependency/build output
+node_modules/
+.next/
+.open-next/
+dist/
+build/
+
+# Production snapshots and generated regression output
+cloudflare-production-backup/
+artifacts/composite-regression-*/
+artifacts/pricing-screenshots/

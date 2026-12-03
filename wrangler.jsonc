@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "removegreen-video-web",
+  "main": "worker-entry.js",
+  "compatibility_date": "2026-09-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "6618a19036fe38efc763ff042df29671",
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "removegreen.video/*", "zone_name": "removegreen.video" },
+    { "pattern": "www.removegreen.video/*", "zone_name": "removegreen.video" }
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  }
+}

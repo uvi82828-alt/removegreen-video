@@ -1,0 +1,17 @@
+name = "removegreen-modal-staging"
+main = "src/modal-staging.ts"
+compatibility_date = "2026-09-27"
+workers_dev = true
+account_id = "6618a19036fe38efc763ff042df29671"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "removegreen-transparent-webm-staging-db"
+database_id = "1fd955f9-3de1-4113-ab68-3a12efadca27"
+
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "removegreen-transparent-webm-staging"
+
+[vars]
+MODAL_WEBM_ENCODER_URL = "https://uvi82828--removegreen-video-encoder-webm-endpoint.us-east.modal.run"

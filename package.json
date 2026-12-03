@@ -1,0 +1,26 @@
+{
+  "name": "removegreen-video",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "build:worker": "next build && opennextjs-cloudflare build",
+    "preview": "wrangler dev",
+    "deploy": "npm run build:worker && wrangler deploy",
+    "test": "node --experimental-strip-types --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
+    "@opennextjs/cloudflare": "^1.20.9",
+    "@vitejs/plugin-react": "latest",
+    "jszip": "^3.10.2",
+    "next": "^15.5.27",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "vite": "latest"
+  }
+}

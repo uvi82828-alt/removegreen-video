@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transparent WebM — MediaRecorder Alpha Test</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #111827; color: #f3f4f6; }
+    main { width: min(960px, calc(100% - 32px)); margin: 0 auto; padding: 32px 0 56px; }
+    h1 { margin: 0 0 8px; font-size: clamp(24px, 5vw, 40px); }
+    p { color: #cbd5e1; line-height: 1.55; }
+    .notice { border: 1px solid #475569; background: #1e293b; padding: 14px 16px; margin: 20px 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .panel { border: 1px solid #334155; background: #0f172a; padding: 16px; }
+    .panel h2 { margin: 0 0 12px; font-size: 16px; }
+    .stage { display: grid; place-items: center; min-height: 260px; background-color: #e5e7eb; background-image: linear-gradient(45deg,#cbd5e1 25%,transparent 25%),linear-gradient(-45deg,#cbd5e1 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#cbd5e1 75%),linear-gradient(-45deg,transparent 75%,#cbd5e1 75%); background-size: 24px 24px; background-position: 0 0,0 12px,12px -12px,-12px 0; }
+    canvas, video { width: 320px; height: 240px; max-width: 100%; image-rendering: auto; }
+    canvas { background: transparent; }
+    video { background: transparent; }
+    button, a.download { display: inline-block; min-height: 44px; border: 0; padding: 11px 16px; border-radius: 6px; background: #ef4444; color: white; font-weight: 700; cursor: pointer; text-decoration: none; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.secondary { background: #334155; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 20px 0; }
+    .status { white-space: pre-wrap; color: #cbd5e1; font-family: ui-monospace, monospace; font-size: 13px; }
+    .result { padding: 10px 12px; border-left: 4px solid #64748b; margin: 8px 0; background: #1e293b; }
+    .pass { border-left-color: #22c55e; } .fail { border-left-color: #ef4444; } .warn { border-left-color: #f59e0b; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; } th, td { text-align: left; border-bottom: 1px solid #334155; padding: 8px 4px; vertical-align: top; }
+    code { color: #fda4af; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Transparent WebM — MediaRecorder Alpha Test</h1>
+  <p>Independent feasibility test. This page records only a transparent 320×240 Canvas; the checkerboard is CSS behind the preview and is never drawn into the Canvas.</p>
+  <div class="notice"><strong>Acceptance target:</strong> 3 seconds, 30 fps, VP9 WebM, moving red square, transparent background, no crash.</div>
+  <div class="actions">
+    <button id="run">Run 3-second test</button>
+    <button id="clear" class="secondary">Clear</button>
+    <a id="download" class="download" hidden>Download test WebM</a>
+  </div>
+  <div id="status" class="status">Ready. Browser: <span id="browser"></span></div>
+  <div class="grid">
+    <section class="panel"><h2>Source Canvas (transparent)</h2><div class="stage"><canvas id="source" width="320" height="240"></canvas></div></section>
+    <section class="panel"><h2>Recorded WebM playback</h2><div class="stage"><video id="playback" controls muted playsinline></video></div></section>
+  </div>
+  <section class="panel" style="margin-top:16px"><h2>Verification</h2><div id="results">No test run yet.</div></section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const WIDTH = 320, HEIGHT = 240, FPS = 30, DURATION_MS = 3000;
+  const canvas = document.querySelector('#source');
+  const ctx = canvas.getContext('2d', { alpha: true, willReadFrequently: true });
+  const playback = document.querySelector('#playback');
+  const runButton = document.querySelector('#run');
+  const clearButton = document.querySelector('#clear');
+  const download = document.querySelector('#download');
+  const status = document.querySelector('#status');
+  const results = document.querySelector('#results');
+  const browser = document.querySelector('#browser');
+  let objectUrl = null;
+  let raf = 0;
+  let recording = false;
+
+  const addResult = (label, ok, detail, kind = ok ? 'pass' : 'fail') => {
+    const row = document.createElement('div');
+    row.className = `result ${kind}`;
+    row.innerHTML = `<strong>${ok ? 'PASS' : kind === 'warn' ? 'WARN' : 'FAIL'} — ${label}</strong><br>${detail}`;
+    results.append(row);
+  };
+  const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  const browserName = `${navigator.userAgent} | MediaRecorder=${!!window.MediaRecorder} | VideoFrame=${!!window.VideoFrame}`;
+  browser.textContent = browserName;
+
+  function clearCanvas() { ctx.clearRect(0, 0, WIDTH, HEIGHT); }
+  function drawFrame(t) {
+    clearCanvas();
+    const size = 48;
+    const x = Math.round(12 + ((WIDTH - size - 24) * ((t / DURATION_MS) % 1)));
+    const y = Math.round((HEIGHT - size) / 2 + Math.sin(t / 220) * 42);
+    ctx.fillStyle = '#ef2222';
+    ctx.fillRect(x, y, size, size);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x + 16, y + 16, 12, 12);
+  }
+  function startAnimation(start) {
+    const tick = (now) => {
+      const elapsed = now - start;
+      drawFrame(elapsed);
+      if (recording && elapsed < DURATION_MS + 100) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
+  async function record() {
+    if (!canvas.captureStream || !window.MediaRecorder) throw new Error('Canvas.captureStream or MediaRecorder is unavailable.');
+    const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp09', 'video/webm'];
+    const mimeType = mimeCandidates.find(type => MediaRecorder.isTypeSupported(type));
+    if (!mimeType) throw new Error('No supported VP9/WebM MediaRecorder MIME type.');
+    const stream = canvas.captureStream(FPS);
+    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_500_000 });
+    const chunks = [];
+    const startedAt = performance.now();
+    recorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
+    const stopped = new Promise((resolve, reject) => { recorder.onstop = resolve; recorder.onerror = event => reject(event.error || new Error('MediaRecorder error')); });
+    clearCanvas();
+    recording = true;
+    startAnimation(performance.now());
+    recorder.start(100);
+    await sleep(DURATION_MS);
+    recording = false;
+    cancelAnimationFrame(raf);
+    recorder.stop();
+    await stopped;
+    stream.getTracks().forEach(track => track.stop());
+    const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
+    if (!blob.size) throw new Error('Recorder produced an empty file.');
+    return { blob, mimeType: recorder.mimeType || mimeType, recordedSeconds: (performance.now() - startedAt) / 1000 };
+  }
+
+  async function waitForVideo(video) {
+    if (video.readyState < 1) await new Promise((resolve, reject) => { video.onloadedmetadata = resolve; video.onerror = () => reject(new Error('Recorded WebM could not load.')); });
+    if (!video.videoWidth || !video.videoHeight) throw new Error('Recorded WebM has no video dimensions.');
+    await video.play();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    video.pause();
+  }
+
+  async function inspectVideoFrame(video) {
+    if (!window.VideoFrame) return { supported: false, detail: 'WebCodecs VideoFrame constructor is unavailable; alpha cannot be proven by this test.' };
+    let frame;
+    try { frame = new VideoFrame(video); } catch (error) { return { supported: false, detail: `VideoFrame(video) failed: ${error.message}` }; }
+    try {
+      const format = 'RGBA';
+      const size = frame.allocationSize({ format });
+      const pixels = new Uint8Array(size);
+      await frame.copyTo(pixels, { format });
+      let transparent = 0, opaqueRed = 0, nonBlack = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3];
+        if (a < 16) transparent++;
+        if (r > 180 && g < 100 && b < 100 && a > 180) opaqueRed++;
+        if (r > 8 || g > 8 || b > 8) nonBlack++;
+      }
+      const total = pixels.length / 4;
+      return { supported: true, width: frame.displayWidth, height: frame.displayHeight, transparent, opaqueRed, nonBlack, total, detail: `RGBA samples: ${total}; alpha<16: ${transparent}; opaque red: ${opaqueRed}; non-black: ${nonBlack}` };
+    } finally { frame.close(); }
+  }
+
+  async function run() {
+    if (runButton.disabled) return;
+    runButton.disabled = true; clearButton.disabled = true; download.hidden = true; results.textContent = '';
+    status.textContent = 'Recording 320×240 Canvas at 30 fps for 3 seconds…';
+    try {
+      const { blob, mimeType, recordedSeconds } = await record();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = URL.createObjectURL(blob);
+      playback.src = objectUrl;
+      playback.load();
+      download.href = objectUrl; download.download = 'transparent-mediarecorder-vp9-alpha-test.webm'; download.hidden = false;
+      await waitForVideo(playback);
+      const inspected = await inspectVideoFrame(playback);
+      addResult('Output file exists', blob.size > 0, `${blob.size.toLocaleString()} bytes; MIME: ${mimeType}`);
+      addResult('Recorded video playback', recordedSeconds >= 2.9 && playback.videoWidth === WIDTH && playback.videoHeight === HEIGHT, `${playback.videoWidth}×${playback.videoHeight}; recorded wall-clock ${recordedSeconds.toFixed(2)}s${Number.isFinite(playback.duration) ? `; container duration ${playback.duration.toFixed(2)}s` : '; browser reports an open-ended WebM duration'}${Number.isFinite(playback.duration) || recordedSeconds >= 2.9 ? '' : '; duration check failed'}`);
+      addResult('Moving red square', inspected.supported && inspected.opaqueRed > 0, inspected.detail);
+      if (inspected.supported) {
+        addResult('Real transparent background', inspected.transparent > 0, inspected.detail);
+        if (inspected.transparent === 0) addResult('Alpha interpretation', false, 'Decoded RGBA contains no transparent pixels. A dark/black background is not accepted as transparency.');
+      } else {
+        addResult('Real transparent background', false, inspected.detail, 'warn');
+      }
+      status.textContent = 'Test finished. Inspect the PASS/WARN/FAIL rows above.';
+    } catch (error) {
+      recording = false; cancelAnimationFrame(raf); status.textContent = `Test failed: ${error.stack || error.message}`; addResult('Test execution', false, error.message);
+    } finally { runButton.disabled = false; clearButton.disabled = false; }
+  }
+  clearButton.addEventListener('click', () => { recording = false; cancelAnimationFrame(raf); clearCanvas(); playback.removeAttribute('src'); playback.load(); results.textContent = 'Cleared.'; status.textContent = 'Ready.'; download.hidden = true; if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; } });
+  runButton.addEventListener('click', run);
+  clearCanvas();
+})();
+</script>
+</body>
+</html>
