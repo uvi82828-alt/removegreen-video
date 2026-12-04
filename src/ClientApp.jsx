@@ -607,7 +607,7 @@ function getUploadContentType(source) {
   return inferred || (source?.type && source.type !== 'application/octet-stream' ? source.type : 'application/octet-stream');
 }
 
-async function exportMp4ThroughServer(file, video, target, settings, background, resolution, onProgress, foregroundJobId = '', foregroundMode = '', preUploadedForegroundKey = '') {
+async function exportMp4ThroughServer(file, video, target, settings, background, resolution, onProgress, foregroundJobId = '', foregroundMode = '', preUploadedForegroundKey = '', lifecycle = () => {}) {
   const token = localStorage.getItem('removegreen_token');
   if (!token) throw new Error('Sign in with Google before exporting MP4.');
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -634,6 +634,7 @@ async function exportMp4ThroughServer(file, video, target, settings, background,
     backgroundKey = await upload(background.file, background.mode === 'image' ? 'background_image' : 'background_video');
   }
   onProgress('Starting MP4 encoding…');
+  lifecycle('task_start');
   const createResponse = await fetch('/api/exports/mp4', { method: 'POST', headers, body: JSON.stringify({ inputKey, foregroundKey, foregroundJobId: foregroundJobId || undefined, durationSeconds: Number(video.duration || 0), target, settings: { ...settings, resolution, foregroundMode: hasTransparentForeground ? 'transparent-webm' : 'chroma-key' }, background: { mode: background.mode, color: background.solidColor, key: backgroundKey, fit: background.fit } }) });
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.exportId) throw new Error(created.error?.message || 'Could not start MP4 export.');
@@ -660,7 +661,9 @@ async function exportMp4ThroughServer(file, video, target, settings, background,
       const link = document.createElement('a');
       link.href = status.data.downloadUrl;
       link.download = `${formatExportName(file.name, 'background')}.mp4`;
+      lifecycle('task_complete');
       link.click();
+      lifecycle('export');
       onProgress('MP4 export complete');
       return;
     }
@@ -709,7 +712,7 @@ async function getFreeExportToken() {
   return body.data.token;
 }
 
-async function exportWebmThroughServer(file, video, target, settings, resolution, onProgress, onQueued) {
+async function exportWebmThroughServer(file, video, target, settings, resolution, onProgress, onQueued, lifecycle = () => {}) {
   const token = await getFreeExportToken();
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const response = await fetch('/api/uploads/create', { method: 'POST', headers, body: JSON.stringify({ purpose: 'ai_input', contentType: getUploadContentType(file), byteSize: file.size, fileName: file.name }) });
@@ -720,6 +723,7 @@ async function exportWebmThroughServer(file, video, target, settings, resolution
   if (!put.ok) throw new Error('WebM source upload failed.');
   const keyColor = `#${[target.r, target.g, target.b].map((value) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
   onProgress('Starting transparent WebM encoding…');
+  lifecycle('task_start');
   const createResponse = await fetch('/api/exports/webm', { method: 'POST', headers, body: JSON.stringify({ inputKey: upload.data.key, durationSeconds: video.duration, idempotencyKey: `webm_export:${crypto.randomUUID()}`, target, settings: { ...settings, resolution, keyColor } }) });
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.exportId) throw new Error(created.error?.message || 'Could not start transparent WebM export.');
@@ -733,7 +737,7 @@ async function exportWebmThroughServer(file, video, target, settings, resolution
       if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read transparent WebM export status.');
       if (status.data?.status === 'failed') throw new Error(status.data.error_message || 'Transparent WebM encoding failed.');
       if (status.data?.status === 'completed' && status.data.downloadUrl) {
-        const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = `${formatExportName(file.name, 'transparent')}.webm`; link.click();
+        const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = `${formatExportName(file.name, 'transparent')}.webm`; lifecycle('task_complete'); link.click(); lifecycle('export');
         onProgress('Transparent WebM export complete'); return;
       }
       onProgress(status.data?.status === 'queued' ? 'Queued — the transparent encoder will start automatically.' : `Encoding transparent WebM… ${status.data?.status || 'processing'}`);
@@ -742,7 +746,7 @@ async function exportWebmThroughServer(file, video, target, settings, resolution
   } finally { window.clearTimeout(upsellTimer); }
 }
 
-async function exportExpressWebmThroughServer(context, onProgress) {
+async function exportExpressWebmThroughServer(context, onProgress, lifecycle = () => {}) {
   const token = localStorage.getItem('removegreen_token');
   if (!token) throw new Error('Sign in with Google before using Express Export.');
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -757,11 +761,12 @@ async function exportExpressWebmThroughServer(context, onProgress) {
     inputKey = upload.data.key;
   }
   const requestContext = { inputKey, durationSeconds: context.durationSeconds, resolution: context.resolution, freeExportId: context.freeExportId };
+  lifecycle('task_start');
   const createResponse = await fetch('/api/exports/express-webm', { method: 'POST', headers, body: JSON.stringify({ ...requestContext, idempotencyKey: `express_webm:${inputKey}:${context.durationSeconds}:${context.resolution}` }) });
   const created = await createResponse.json();
   if (!createResponse.ok) throw new Error(created.error?.message || 'Could not start Express Export.');
   if (created.data?.status === 'completed' && created.data.downloadUrl) {
-    const link = document.createElement('a'); link.href = created.data.downloadUrl; link.download = 'removegreen-express.webm'; link.click(); onProgress('Express Export complete'); return;
+    const link = document.createElement('a'); link.href = created.data.downloadUrl; link.download = 'removegreen-express.webm'; lifecycle('task_complete'); link.click(); lifecycle('export'); onProgress('Express Export complete'); return;
   }
   const jobId = created.data?.jobId;
   if (!jobId) throw new Error('Express Export did not return a job ID.');
@@ -772,7 +777,7 @@ async function exportExpressWebmThroughServer(context, onProgress) {
     if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read Express Export status.');
     if (status.data?.status === 'failed') throw new Error(status.data.error_message || 'Express Export failed.');
     if (status.data?.status === 'completed' && status.data.downloadUrl) {
-      const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = 'removegreen-express.webm'; link.click(); onProgress('Express Export complete'); return;
+      const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = 'removegreen-express.webm'; lifecycle('task_complete'); link.click(); lifecycle('export'); onProgress('Express Export complete'); return;
     }
     onProgress(status.data?.status === 'queued' ? 'Express Export queued…' : `Express Export processing… ${status.data?.status || 'starting'}`);
   }
@@ -817,7 +822,7 @@ function uploadToSignedUrl(url, headers, file, onProgress, stage) {
   });
 }
 
-async function enhanceWithAiThroughServer(file, video, onProgress) {
+async function enhanceWithAiThroughServer(file, video, onProgress, lifecycle = () => {}) {
   const token = localStorage.getItem('removegreen_token');
   if (!token) throw new Error('Sign in with Google before using AI Enhance.');
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -837,6 +842,7 @@ async function enhanceWithAiThroughServer(file, video, onProgress) {
     }, file, onProgress, 'Uploading source video');
   }
   onProgress('Starting AI edge cleanup…');
+  lifecycle('task_start');
   const createResponse = await fetchAiRequest('/api/ai/enhance', { method: 'POST', headers, body: JSON.stringify({ inputKey: upload.data.key, durationSeconds: video.duration, idempotencyKey: `ai_enhance:${upload.data.key}:${Math.round(video.duration * 100)}` }) }, 'Starting AI edge cleanup');
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.jobId) throw new Error(created.error?.message || 'Could not start AI Enhance.');
@@ -848,7 +854,7 @@ async function enhanceWithAiThroughServer(file, video, onProgress) {
     if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read AI job status.');
     const job = status.data || {};
     if (job.status === 'failed') throw new Error(job.error_message || 'AI Enhance failed.');
-    if (job.status === 'completed' && job.downloadUrl) return { jobId, downloadUrl: job.downloadUrl };
+    if (job.status === 'completed' && job.downloadUrl) { lifecycle('task_complete'); return { jobId, downloadUrl: job.downloadUrl }; }
     onProgress(job.status === 'queued' ? 'AI job queued…' : job.status === 'processing' ? 'AI is refining edges…' : `AI processing… ${job.status || 'starting'}`);
   }
   throw new Error('AI Enhance timed out. The job remains visible in your account history.');
@@ -867,7 +873,11 @@ function SubscriptionPlanCards({ requiredCredits, onClose }) {
   </div>;
 }
 
-function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
+function Editor({ file, onReset, onReplaceFile, editorMode = 'remover', trackHome = false }) {
+  const lifecycle = (name) => {
+    if (!trackHome) return;
+    try { trackEvent(name); } catch { /* Analytics must never interrupt the tool. */ }
+  };
   const [activeEditorMode, setActiveEditorMode] = useState(editorMode);
   const isBackgroundEditor = activeEditorMode === 'background';
   const videoRef = useRef(null); const canvasRef = useRef(null); const bgInput = useRef(null); const replaceInputRef = useRef(null); const bgMediaRef = useRef(null); const aiForegroundVideoRef = useRef(null); const aiBackgroundVideoRef = useRef(null); const compareStageRef = useRef(null); const compareDraggingRef = useRef(false); const comparePositionRef = useRef(50); const previousAlphaRef = useRef(null); const pendingResumeRef = useRef(false); const exportLockRef = useRef(false); const expressExportLockRef = useRef(false); const expressActiveRef = useRef(false);
@@ -1152,7 +1162,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
         if (isBackgroundEditor && foregroundMode === 'transparent-webm' && !backgroundForegroundUploadKey) {
           throw new Error('The AI-enhanced WebM is still uploading. Wait until the foreground upload is complete, then try again.');
         }
-        await exportMp4ThroughServer(file, video, target, settings, { mode, solidColor, file: bgFile, fit }, cloudResolution, (message) => { setExportProgress(message); setNotice(message); }, '', foregroundMode, backgroundForegroundUploadKey);
+        await exportMp4ThroughServer(file, video, target, settings, { mode, solidColor, file: bgFile, fit }, cloudResolution, (message) => { setExportProgress(message); setNotice(message); }, '', foregroundMode, backgroundForegroundUploadKey, lifecycle);
         setExportBusy(false); setExportComplete(true); setExportProgressDismissed(false);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'MP4 export failed.';
@@ -1190,7 +1200,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
       expressActiveRef.current = true;
       setExpressConfirmOpen(false); setExportBusy(true); setExportComplete(false); setExportError(''); setExportProgressDismissed(false); setExportProgress('Preparing Express Export…'); setExportOpen(false); setNotice('Preparing Express Export…');
       try {
-        await exportExpressWebmThroughServer(resumeExpressUpsell || expressUpsell || { file, durationSeconds: videoDuration, resolution: cloudResolution }, (message) => { setExportProgress(message); setNotice(message); });
+        await exportExpressWebmThroughServer(resumeExpressUpsell || expressUpsell || { file, durationSeconds: videoDuration, resolution: cloudResolution }, (message) => { setExportProgress(message); setNotice(message); }, lifecycle);
         setExportBusy(false); setExportComplete(true); setExportProgressDismissed(false); setExpressUpsell(null);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Express Export failed.';
@@ -1233,7 +1243,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     try {
       await exportWebmThroughServer(file, video, target, settings, cloudResolution, (message) => { setExportProgress(message); setNotice(message); }, (context) => {
         if (!expressActiveRef.current) setExpressUpsell({ ...context, file });
-      });
+      }, lifecycle);
       setExportBusy(false); setExportComplete(true); setExportProgressDismissed(false); setExpressUpsell(null);
       } catch (error) {
         const detail = error instanceof Error ? error.message : (error?.message || String(error || 'Unknown export error'));
@@ -1278,7 +1288,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     setAiProgress('Preparing AI Enhance…');
     setAiNotice('AI Enhance started…');
     try {
-      const result = await enhanceWithAiThroughServer(file, videoRef.current, setAiProgress);
+      const result = await enhanceWithAiThroughServer(file, videoRef.current, setAiProgress, lifecycle);
       setAiResultJobId(result.jobId);
       setAiResultUrl(result.downloadUrl);
       setAiNotice('AI Enhance complete. Preview and download are ready.');
@@ -1295,6 +1305,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
       link.href = aiDownloadUrl || aiResultUrl;
       link.download = `${formatExportName(file.name, 'ai-enhanced-transparent')}.webm`;
       link.click();
+      lifecycle('export');
       return;
     }
     const video = videoRef.current;
@@ -1311,7 +1322,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     setAiNotice('Preparing the composited preview download…');
     try {
       const color = aiPreviewBackground === 'blue' ? '#2563EB' : '#FFFFFF';
-      await exportMp4ThroughServer(file, video, target, settings, { mode: 'solid', solidColor: color, file: null, fit: 'cover' }, '720p', setAiNotice, aiResultJobId);
+      await exportMp4ThroughServer(file, video, target, settings, { mode: 'solid', solidColor: color, file: null, fit: 'cover' }, '720p', setAiNotice, aiResultJobId, '', '', lifecycle);
       setAiNotice('Preview-matched MP4 download complete.');
     } catch (error) {
       setAiNotice(error instanceof Error ? error.message : 'Could not download the composited preview.');
@@ -2328,7 +2339,7 @@ function FifthScreen({ onFile, error }) {
   </section>;
 }
 
-function HomePage() { const [file, setFile] = useState(null); const [error, setError] = useState(''); const uploadRef = useRef(null); return <>{file ? <Editor file={file} editorMode="remover" onReset={()=>{setFile(null); clearVideoDraft();}} onReplaceFile={(nextFile)=>persistUpload(setFile,setError,nextFile,'')} /> : <><section className="hero"><div className="hero-copy"><span className="eyebrow">ONLINE VIDEO TOOL</span><h1>Remove Green Screen<br /><em>From Video Online</em></h1><p>Remove green backgrounds from videos in seconds. Remove green screen footage online, then export transparent video or replace the background with a color, image, or video.</p><div className="hero-upload" id="upload" ref={uploadRef}><Upload onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/></div><div className="trust-line"><span>✓ Free 720p</span><span>✓ No watermark</span><span>✓ No signup</span></div><small className="privacy-note"><Icon>◉</Icon> Standard removal runs locally in your browser.</small></div><MarketingPreview onUpload={()=>uploadRef.current?.scrollIntoView({behavior:'smooth'})}/></section><section className="proof-strip" aria-label="Trust signals"><span>Browser-first processing</span><span>Free transparent export</span><span>No watermark</span><span>Built for creators</span></section><FeatureShowcaseInteractive /><HowItWorks /><UseCases /><FifthScreen onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/><WhyRemoveGreen /><FAQSection07 /></>}<Footer />{!file && <PartnerLinks />}</>; }
+function HomePage() { const [file, setFile] = useState(null); const [error, setError] = useState(''); const uploadRef = useRef(null); return <>{file ? <Editor file={file} editorMode="remover" trackHome onReset={()=>{setFile(null); clearVideoDraft();}} onReplaceFile={(nextFile)=>persistUpload(setFile,setError,nextFile,'')} /> : <><section className="hero"><div className="hero-copy"><span className="eyebrow">ONLINE VIDEO TOOL</span><h1>Remove Green Screen<br /><em>From Video Online</em></h1><p>Remove green backgrounds from videos in seconds. Remove green screen footage online, then export transparent video or replace the background with a color, image, or video.</p><div className="hero-upload" id="upload" ref={uploadRef}><Upload onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/></div><div className="trust-line"><span>✓ Free 720p</span><span>✓ No watermark</span><span>✓ No signup</span></div><small className="privacy-note"><Icon>◉</Icon> Standard removal runs locally in your browser.</small></div><MarketingPreview onUpload={()=>uploadRef.current?.scrollIntoView({behavior:'smooth'})}/></section><section className="proof-strip" aria-label="Trust signals"><span>Browser-first processing</span><span>Free transparent export</span><span>No watermark</span><span>Built for creators</span></section><FeatureShowcaseInteractive /><HowItWorks /><UseCases /><FifthScreen onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/><WhyRemoveGreen /><FAQSection07 /></>}<Footer />{!file && <PartnerLinks />}</>; }
 function CreditUsageTable({ rows = [] }) {
   const featureMeta = {
     express_export: { label: 'Express Export', className: 'express' },
