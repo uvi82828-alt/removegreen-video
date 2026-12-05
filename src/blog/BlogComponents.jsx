@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from 'react';
-import { BLOG_CATEGORIES, BLOG_POSTS, getPost } from '../blogData';
+import { BLOG_CATEGORIES, BLOG_POSTS, getPost, isPublishedPost } from '../blogData';
 function SiteHeader() { return <header><a className="brand" href="/" aria-label="RemoveGreen home"><img className="brand-mark" src="/favicon-v4.png" alt="" aria-hidden="true" /> RemoveGreen</a><nav className="desktop-nav"><a href="/remove-green-screen-from-video">Tools</a><a href="/pricing">Pricing</a><a href="/blog">Blog</a></nav><div className="header-actions"><a className="header-upload" href="/remove-green-screen-from-video">Upload Video</a></div></header>; }
 function SiteFooter() { return <footer><div><a className="brand" href="/">RemoveGreen</a><p>Browser-first green screen removal for video creators.</p></div><div className="footer-links"><a href="/pricing">Pricing</a><a href="/blog">Blog</a><a href="/feedback">Feedback</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/refund">Refund</a></div></footer>; }
 
@@ -28,8 +28,6 @@ function ArticleSchema({ post }) {
 function PostCard({ post, featured = false }) {
   return <article className={`blog-card ${featured ? 'blog-card-featured' : ''}`}><div className="blog-card-meta"><span>{post.categoryLabel}</span><span>{post.readingTime}</span></div><h3><a href={`/blog/${post.slug}`}>{post.title}</a></h3><p>{post.description}</p><a className="blog-read-link" href={`/blog/${post.slug}`}>Read Guide <span aria-hidden="true">→</span></a></article>;
 }
-
-const isPublishedPost = (post) => post.status === 'published' || post.status == null;
 
 export function BlogHome() {
   const [category, setCategory] = useState('all');
