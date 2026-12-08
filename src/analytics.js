@@ -28,9 +28,13 @@ function initGa4() {
   appendScript(GA_SCRIPT_ID, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`, { async: 'true' });
 }
 
-function initClarity() {
+function initClarity(granted = hasAnalyticsConsent()) {
   window.clarity = window.clarity || function clarity() { (window.clarity.q = window.clarity.q || []).push(arguments); };
   appendScript(CLARITY_SCRIPT_ID, `https://www.clarity.ms/tag/${encodeURIComponent(CLARITY_PROJECT_ID)}`, { async: 'true' });
+  window.clarity('consentv2', {
+    ad_Storage: 'denied',
+    analytics_Storage: granted ? 'granted' : 'denied',
+  });
 }
 
 function initPlausible() {
@@ -39,10 +43,12 @@ function initPlausible() {
 }
 
 export function initAnalytics() {
-  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return false;
+  if (typeof window === 'undefined') return false;
+  const consent = hasAnalyticsConsent();
+  initClarity(consent);
+  if (!consent) return false;
   if (!window.__removegreenAnalyticsInitialized) {
     initGa4();
-    initClarity();
     initPlausible();
     window.__removegreenAnalyticsInitialized = true;
   }
@@ -50,11 +56,18 @@ export function initAnalytics() {
 }
 
 export function setAnalyticsConsent(value) {
-  if (['analytics', 'all'].includes(value)) initAnalytics();
-  else if (typeof window !== 'undefined') {
+  const granted = ['analytics', 'all'].includes(value);
+  if (typeof window === 'undefined') return false;
+  try { window.localStorage.setItem(CONSENT_KEY, value); } catch { /* best effort */ }
+  initClarity(granted);
+  if (granted) {
+    initAnalytics();
+    window.requestAnimationFrame?.(() => initAnalytics());
+  } else {
     window[`ga-disable-${GA_MEASUREMENT_ID}`] = true;
-    if (typeof window.clarity === 'function') window.clarity('stop');
+    if (typeof window.clarity === 'function') window.clarity('consentv2', { ad_Storage: 'denied', analytics_Storage: 'denied' });
   }
+  return granted;
 }
 
 export function trackEvent(name, params = {}) {
