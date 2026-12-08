@@ -10,7 +10,34 @@ import Scene03Explainer from './components/Scene03Explainer';
 import BeforeAfterSlider from './components/BeforeAfterSlider';
 import { clearVideoDraft, loadVideoDraft, saveVideoDraft } from './videoDraft';
 import { BlogHome, BlogArticle } from './blog/BlogComponents';
-import { initAnalytics, setAnalyticsConsent, trackEvent } from './analytics';
+const trackEvent = (name, props = {}) => {
+  if (typeof window === 'undefined') return;
+  const event = { name, path: window.location.pathname, props };
+  fetch('/api/_site/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(event),
+    keepalive: true,
+  }).catch(() => {});
+  window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: event }));
+};
+
+function initAnalytics() {
+  if (typeof window === 'undefined') return;
+  const analyticsTags = window.analyticsTags;
+  if (Array.isArray(analyticsTags)) {
+    analyticsTags.forEach((tag) => {
+      if (typeof tag === 'string' && tag) {
+        window.dispatchEvent(new CustomEvent('removegreen:analytics-tag', { detail: tag }));
+      }
+    });
+  }
+}
+
+function setAnalyticsConsent(value) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('removegreen:analytics-consent', { detail: value }));
+}
 
 const FeedbackWidget = lazy(() => import('./components/FeedbackSystem').then((module) => ({ default: module.FeedbackWidget })));
 const ResultFeedback = lazy(() => import('./components/FeedbackSystem').then((module) => ({ default: module.ResultFeedback })));
