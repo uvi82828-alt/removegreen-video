@@ -1,0 +1,83 @@
+const CONSENT_KEY = 'removegreen_cookie_consent';
+const GA_SCRIPT_ID = 'removegreen-ga4-script';
+const CLARITY_SCRIPT_ID = 'removegreen-clarity-script';
+const PLAUSIBLE_SCRIPT_ID = 'removegreen-plausible-script';
+const GA_MEASUREMENT_ID = 'G-VSN9P74PE5';
+const CLARITY_PROJECT_ID = 'z8ghtq79bz';
+const PLAUSIBLE_DOMAIN = 'removegreen.video';
+
+function hasAnalyticsConsent() {
+  if (typeof window === 'undefined') return false;
+  try { return ['analytics', 'all'].includes(window.localStorage.getItem(CONSENT_KEY)); } catch { return false; }
+}
+
+function appendScript(id, src, attributes = {}) {
+  if (document.getElementById(id)) return;
+  const script = document.createElement('script');
+  script.id = id;
+  script.src = src;
+  Object.entries(attributes).forEach(([key, value]) => script.setAttribute(key, value));
+  document.head.appendChild(script);
+}
+
+function initGa4() {
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = window.gtag || function gtag() { window.dataLayer.push(arguments); };
+  window.gtag('js', new Date());
+  window.gtag('config', GA_MEASUREMENT_ID, { send_page_view: false, anonymize_ip: true });
+  appendScript(GA_SCRIPT_ID, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`, { async: 'true' });
+}
+
+function initClarity(granted = hasAnalyticsConsent()) {
+  window.clarity = window.clarity || function clarity() { (window.clarity.q = window.clarity.q || []).push(arguments); };
+  appendScript(CLARITY_SCRIPT_ID, `https://www.clarity.ms/tag/${encodeURIComponent(CLARITY_PROJECT_ID)}`, { async: 'true' });
+  window.clarity('consentv2', {
+    ad_Storage: 'denied',
+    analytics_Storage: granted ? 'granted' : 'denied',
+  });
+}
+
+function initPlausible() {
+  window.plausible = window.plausible || function plausible() { (window.plausible.q = window.plausible.q || []).push(arguments); };
+  appendScript(PLAUSIBLE_SCRIPT_ID, 'https://plausible.shipsolo.io/js/script.js', { defer: 'true', 'data-domain': PLAUSIBLE_DOMAIN });
+}
+
+export function initAnalytics() {
+  if (typeof window === 'undefined') return false;
+  const consent = hasAnalyticsConsent();
+  initClarity(consent);
+  if (!consent) return false;
+  if (!window.__removegreenAnalyticsInitialized) {
+    initGa4();
+    initPlausible();
+    window.__removegreenAnalyticsInitialized = true;
+  }
+  return true;
+}
+
+export function setAnalyticsConsent(value) {
+  const granted = ['analytics', 'all'].includes(value);
+  if (typeof window === 'undefined') return false;
+  try { window.localStorage.setItem(CONSENT_KEY, value); } catch { /* best effort */ }
+  initClarity(granted);
+  if (granted) {
+    initAnalytics();
+    window.requestAnimationFrame?.(() => initAnalytics());
+  } else {
+    window[`ga-disable-${GA_MEASUREMENT_ID}`] = true;
+    if (typeof window.clarity === 'function') window.clarity('consentv2', { ad_Storage: 'denied', analytics_Storage: 'denied' });
+  }
+  return granted;
+}
+
+export function trackEvent(name, params = {}) {
+  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return false;
+  initAnalytics();
+  const safeParams = Object.fromEntries(Object.entries(params).filter(([key, value]) => (
+    typeof key === 'string' && value !== undefined && value !== null && ['string', 'number', 'boolean'].includes(typeof value)
+  )));
+  if (typeof window.gtag === 'function') window.gtag('event', name, safeParams);
+  if (typeof window.plausible === 'function') window.plausible(name, { props: safeParams });
+  window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: { name, params: safeParams } }));
+  return true;
+}
