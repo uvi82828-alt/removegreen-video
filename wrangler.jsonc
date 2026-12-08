@@ -13,5 +13,12 @@
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "removegreen-video",
+      "database_id": "b704a695-1054-49f6-8679-0d60d4021456"
+    }
+  ]
 }

@@ -9,6 +9,33 @@ export default {
       url.protocol = 'https:';
       return Response.redirect(url.toString(), 301);
     }
+    if (url.pathname === '/api/_site/events') {
+      if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
+      if (!env.DB) return Response.json({ error: 'Event storage unavailable' }, { status: 503 });
+      let event;
+      try {
+        event = await request.json();
+      } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400 });
+      }
+      const validProps = (value) => value && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).length <= 50
+        && Object.entries(value).every(([key, item]) => key.length <= 100 && ['string', 'number', 'boolean'].includes(typeof item) && (typeof item !== 'string' || item.length <= 1000) && (typeof item !== 'number' || Number.isFinite(item)));
+      if (!event || typeof event.name !== 'string' || !/^[a-z][a-z0-9_]{0,99}$/.test(event.name)
+        || typeof event.path !== 'string' || !event.path.startsWith('/') || event.path.length > 2048
+        || !validProps(event.props || {})) {
+        return Response.json({ error: 'Invalid event' }, { status: 400 });
+      }
+      const id = `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const occurredAt = new Date().toISOString();
+      try {
+        await env.DB.prepare('INSERT INTO shipsite_events (id, name, path, props, occurred_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(id, event.name, event.path, JSON.stringify(event.props || {}), occurredAt).run();
+      } catch {
+        return Response.json({ error: 'Could not store event' }, { status: 500 });
+      }
+      return Response.json({ ok: true, id }, { status: 201 });
+    }
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
       const apiUrl = new URL(url.pathname + url.search, API_ORIGIN);
       return fetch(new Request(apiUrl, request));
