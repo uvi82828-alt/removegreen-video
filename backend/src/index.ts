@@ -812,31 +812,54 @@ async function processPayPalEvent(env: Env, event: PayPalEvent): Promise<void> {
 
 async function activateSubscription(env: Env, event: PayPalEvent): Promise<void> {
   const subscriptionId = String(event.resource.id || '');
+  if (!subscriptionId) return;
   const details = await getPayPalSubscription(env, subscriptionId);
+  const sub = await env.DB.prepare('SELECT user_id, plan, paypal_plan_id FROM subscriptions WHERE paypal_subscription_id = ?').bind(subscriptionId).first<{ user_id: string; plan: Exclude<Plan, 'free'>; paypal_plan_id: string }>();
+  // Activation notifications and browser returns are not payment evidence. Keep
+  // this lifecycle update limited to a subscription whose configured plan matches.
+  if (!sub || details.plan_id !== sub.paypal_plan_id || details.custom_id !== sub.user_id || details.status !== 'ACTIVE') return;
   const nextBilling = details.billing_info?.next_billing_time || null;
-  await env.DB.prepare("UPDATE subscriptions SET status = 'active', current_period_start = COALESCE(current_period_start, CURRENT_TIMESTAMP), current_period_end = ?, updated_at = CURRENT_TIMESTAMP WHERE paypal_subscription_id = ?")
-    .bind(nextBilling, subscriptionId).run();
-  const sub = await env.DB.prepare('SELECT user_id, plan FROM subscriptions WHERE paypal_subscription_id = ?').bind(subscriptionId).first<{ user_id: string; plan: Exclude<Plan, 'free'> }>();
-  if (sub) await env.DB.prepare('UPDATE users SET plan = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(sub.plan, sub.user_id).run();
+  await env.DB.prepare("UPDATE subscriptions SET status = 'active', current_period_start = COALESCE(current_period_start, CURRENT_TIMESTAMP), current_period_end = ?, updated_at = CURRENT_TIMESTAMP WHERE paypal_subscription_id = ? AND paypal_plan_id = ? AND user_id = ?")
+    .bind(nextBilling, subscriptionId, sub.paypal_plan_id, sub.user_id).run();
 }
 
 async function recordPaymentAndGrantCredits(env: Env, event: PayPalEvent): Promise<void> {
   const resource = event.resource as { billing_agreement_id?: string; id?: string; amount?: { total?: string; value?: string; currency?: string; currency_code?: string } };
-  const subscriptionId = resource.billing_agreement_id || String(resource.id || '');
-  const sub = await env.DB.prepare('SELECT id, user_id, plan FROM subscriptions WHERE paypal_subscription_id = ?').bind(subscriptionId).first<{ id: string; user_id: string; plan: Exclude<Plan, 'free'> }>();
-  if (!sub) return;
-  const plan = PLANS[sub.plan];
-  const amountCents = Math.round(Number(resource.amount?.total || resource.amount?.value || plan.priceCents / 100) * 100);
-  await rolloverMonthlyCredits(env);
+  const saleId = String(resource.id || '');
+  const subscriptionId = String(resource.billing_agreement_id || '');
+  if (!saleId || !subscriptionId) throw new HttpError(400, 'PAYPAL_PAYMENT_UNVERIFIABLE', 'Sale or subscription reference is missing');
+  const sub = await env.DB.prepare('SELECT id, user_id, plan, paypal_plan_id FROM subscriptions WHERE paypal_subscription_id = ?').bind(subscriptionId).first<{ id: string; user_id: string; plan: Exclude<Plan, 'free'>; paypal_plan_id: string }>();
+  if (!sub || !sub.paypal_plan_id || getPayPalPlanId(env, sub.plan) !== sub.paypal_plan_id) throw new HttpError(400, 'PAYPAL_PLAN_UNVERIFIED', 'Subscription plan mapping is not configured and verified');
+  const [sale, details, paypalPlan] = await Promise.all([
+    getPayPalSale(env, saleId),
+    getPayPalSubscription(env, subscriptionId),
+    getPayPalPlan(env, sub.paypal_plan_id),
+  ]);
+  const saleSubscriptionId = String(sale.billing_agreement_id || sale.billing_agreement?.id || '');
+  const currency = sale.amount?.currency_code || sale.amount?.currency || '';
+  const saleAmount = Number(sale.amount?.value || sale.amount?.total);
+  const configuredCurrency = paypalPlan.billing_cycles?.find((cycle) => cycle.tenure_type === 'REGULAR')?.pricing_scheme?.fixed_price?.currency_code;
+  const configuredAmount = Number(paypalPlan.billing_cycles?.find((cycle) => cycle.tenure_type === 'REGULAR')?.pricing_scheme?.fixed_price?.value);
+  const cycle = paypalPlan.billing_cycles?.find((item) => item.tenure_type === 'REGULAR')?.frequency;
+  if (sale.state !== 'completed' && sale.status !== 'COMPLETED') throw new HttpError(400, 'PAYPAL_PAYMENT_NOT_COMPLETED', 'PayPal sale is not completed');
+  if (saleSubscriptionId !== subscriptionId || details.id !== subscriptionId || details.custom_id !== sub.user_id || details.plan_id !== sub.paypal_plan_id || details.status !== 'ACTIVE') throw new HttpError(400, 'PAYPAL_PAYMENT_ASSOCIATION_MISMATCH', 'PayPal payment does not match the stored user and subscription');
+  if (cycle?.interval_unit !== 'MONTH' || Number(cycle.interval_count || 1) !== 1 || configuredCurrency !== 'USD' || configuredAmount * 100 !== PLANS[sub.plan].priceCents || currency !== 'USD' || !Number.isFinite(saleAmount) || Math.round(saleAmount * 100) !== PLANS[sub.plan].priceCents) throw new HttpError(400, 'PAYPAL_PAYMENT_AMOUNT_MISMATCH', 'PayPal amount, currency, or monthly plan does not match the configured offer');
+  const amountCents = Math.round(saleAmount * 100);
   const period = currentCreditPeriod();
+  const credits = PLANS[sub.plan].credits;
+  // D1 batch is atomic: the uniquely keyed ledger insertion gates both the
+  // balance update and payment record, so retried sale events cannot double grant.
   await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO payments (id, user_id, subscription_id, paypal_event_id, paypal_sale_id, paypal_subscription_id, amount_cents, currency, status, plan, raw_resource_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(crypto.randomUUID(), sub.user_id, sub.id, event.id, String(resource.id || event.id), subscriptionId, amountCents, resource.amount?.currency || resource.amount?.currency_code || 'USD', 'completed', sub.plan, JSON.stringify(resource)),
-    env.DB.prepare('UPDATE credit_balances SET balance = balance + ?, monthly_allowance = monthly_allowance + ?, credit_period = ?, reset_at = COALESCE(reset_at, ?), updated_at = CURRENT_TIMESTAMP WHERE user_id = ?')
-      .bind(plan.credits, plan.credits, period, nextCreditResetAt(period), sub.user_id),
     env.DB.prepare('INSERT OR IGNORE INTO credit_transactions (id, user_id, subscription_id, amount, type, feature, idempotency_key, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(crypto.randomUUID(), sub.user_id, sub.id, plan.credits, 'subscription_grant', 'subscription', `paypal-grant:${event.id}`, `Granted ${plan.credits} ${sub.plan} monthly credits`),
-    env.DB.prepare('UPDATE users SET plan = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(sub.plan, sub.user_id),
+      .bind(crypto.randomUUID(), sub.user_id, sub.id, credits, 'subscription_grant', 'subscription', `paypal-sale-grant:${saleId}`, `Granted ${credits} ${sub.plan} monthly credits for verified PayPal sale ${saleId}`),
+    env.DB.prepare('UPDATE credit_balances SET balance = balance + ?, monthly_allowance = monthly_allowance + ?, credit_period = ?, reset_at = COALESCE(reset_at, ?), updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND changes() > 0')
+      .bind(credits, credits, period, nextCreditResetAt(period), sub.user_id),
+    env.DB.prepare('INSERT OR IGNORE INTO payments (id, user_id, subscription_id, paypal_event_id, paypal_sale_id, paypal_subscription_id, amount_cents, currency, status, plan, raw_resource_json) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0')
+      .bind(crypto.randomUUID(), sub.user_id, sub.id, event.id, saleId, subscriptionId, amountCents, currency, 'completed', sub.plan, JSON.stringify(sale)),
+    env.DB.prepare("UPDATE subscriptions SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE paypal_subscription_id = ? AND user_id = ? AND paypal_plan_id = ?")
+      .bind(subscriptionId, sub.user_id, sub.paypal_plan_id),
+    env.DB.prepare('UPDATE users SET plan = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND EXISTS (SELECT 1 FROM credit_transactions WHERE idempotency_key = ?)')
+      .bind(sub.plan, sub.user_id, `paypal-sale-grant:${saleId}`),
   ]);
 }
 
@@ -892,10 +915,24 @@ async function cancelPayPalSubscription(env: Env, subscriptionId: string, reason
   if (!response.ok && response.status !== 204) throw new HttpError(502, 'PAYPAL_CANCEL_FAILED', await response.text());
 }
 
-async function getPayPalSubscription(env: Env, subscriptionId: string): Promise<{ billing_info?: { next_billing_time?: string } }> {
+async function getPayPalSubscription(env: Env, subscriptionId: string): Promise<{ id?: string; status?: string; custom_id?: string; plan_id?: string; billing_info?: { next_billing_time?: string } }> {
   const token = await getPayPalAccessToken(env);
-  const response = await fetch(`${paypalApiBase(env)}/v1/billing/subscriptions/${subscriptionId}`, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch(`${paypalApiBase(env)}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!response.ok) throw new HttpError(502, 'PAYPAL_SUBSCRIPTION_LOOKUP_FAILED', await response.text());
+  return response.json();
+}
+
+async function getPayPalSale(env: Env, saleId: string): Promise<{ id?: string; state?: string; status?: string; billing_agreement_id?: string; billing_agreement?: { id?: string }; amount?: { total?: string; value?: string; currency?: string; currency_code?: string } }> {
+  const token = await getPayPalAccessToken(env);
+  const response = await fetch(`${paypalApiBase(env)}/v1/payments/sale/${encodeURIComponent(saleId)}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw new HttpError(502, 'PAYPAL_SALE_LOOKUP_FAILED', await response.text());
+  return response.json();
+}
+
+async function getPayPalPlan(env: Env, planId: string): Promise<{ billing_cycles?: Array<{ tenure_type?: string; frequency?: { interval_unit?: string; interval_count?: number }; pricing_scheme?: { fixed_price?: { value?: string; currency_code?: string } } }> }> {
+  const token = await getPayPalAccessToken(env);
+  const response = await fetch(`${paypalApiBase(env)}/v1/billing/plans/${encodeURIComponent(planId)}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw new HttpError(502, 'PAYPAL_PLAN_LOOKUP_FAILED', await response.text());
   return response.json();
 }
 
