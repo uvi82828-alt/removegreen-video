@@ -21,16 +21,21 @@ export default {
       const validProps = (value) => value && typeof value === 'object' && !Array.isArray(value)
         && Object.keys(value).length <= 50
         && Object.entries(value).every(([key, item]) => key.length <= 100 && ['string', 'number', 'boolean'].includes(typeof item) && (typeof item !== 'string' || item.length <= 1000) && (typeof item !== 'number' || Number.isFinite(item)));
-      if (!event || typeof event.name !== 'string' || !/^[a-z][a-z0-9_]{0,99}$/.test(event.name)
+      const serverOnlyEvents = new Set(['purchase', 'refund', 'checkout_started', 'checkout_completed']);
+      const props = event?.props === undefined ? {} : event.props;
+      const sid = event?.sid === undefined || event.sid === '' ? null : event.sid;
+      if (!event || typeof event.name !== 'string' || !/^[a-z][a-z0-9_]{1,39}$/.test(event.name)
+        || serverOnlyEvents.has(event.name)
         || typeof event.path !== 'string' || !event.path.startsWith('/') || event.path.length > 2048
-        || !validProps(event.props || {})) {
+        || !validProps(props)
+        || (sid !== null && (typeof sid !== 'string' || !/^[0-9a-f]{16}$/.test(sid)))) {
         return Response.json({ error: 'Invalid event' }, { status: 400 });
       }
       const id = `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const occurredAt = new Date().toISOString();
       try {
-        await env.DB.prepare('INSERT INTO shipsite_events (id, name, path, props, occurred_at) VALUES (?, ?, ?, ?, ?)')
-          .bind(id, event.name, event.path, JSON.stringify(event.props || {}), occurredAt).run();
+        await env.DB.prepare('INSERT INTO shipsite_events (id, name, path, props, occurred_at, sid) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(id, event.name, event.path, JSON.stringify(props), occurredAt, sid).run();
       } catch {
         return Response.json({ error: 'Could not store event' }, { status: 500 });
       }
