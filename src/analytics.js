@@ -71,13 +71,31 @@ export function setAnalyticsConsent(value) {
 }
 
 export function trackEvent(name, params = {}) {
-  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return false;
-  initAnalytics();
+  if (typeof window === 'undefined') return false;
   const safeParams = Object.fromEntries(Object.entries(params).filter(([key, value]) => (
     typeof key === 'string' && value !== undefined && value !== null && ['string', 'number', 'boolean'].includes(typeof value)
   )));
-  if (typeof window.gtag === 'function') window.gtag('event', name, safeParams);
-  if (typeof window.plausible === 'function') window.plausible(name, { props: safeParams });
+  const analyticsTags = window.analyticsTags;
+  if (Array.isArray(analyticsTags)) {
+    analyticsTags.forEach((tag) => {
+      if (typeof tag === 'string' && tag) window.dispatchEvent(new CustomEvent('removegreen:analytics-tag', { detail: tag }));
+    });
+  }
+  const path = window.location.pathname;
+  const at = new Date().toISOString();
+  window.__shipsiteEvents = window.__shipsiteEvents || [];
+  window.__shipsiteEvents.push({ name, path, at });
+  const body = JSON.stringify({ name, path, props: safeParams });
+  try {
+    if (navigator.sendBeacon) navigator.sendBeacon('/api/_site/events', new Blob([body], { type: 'application/json' }));
+    else fetch('/api/_site/events', { method: 'POST', body, keepalive: true }).then((response) => response.body?.cancel()).catch(() => {});
+  } catch { /* reporting must not interrupt the site's action */ }
+  if (hasAnalyticsConsent()) {
+    initAnalytics();
+    if (typeof window.gtag === 'function') window.gtag('event', name, safeParams);
+    if (typeof window.plausible === 'function') window.plausible(name, { props: safeParams });
+    if (typeof window.clarity === 'function') { window.clarity('event', name); window.clarity('set', 'funnel_step', name); }
+  }
   window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: { name, params: safeParams } }));
   return true;
 }
