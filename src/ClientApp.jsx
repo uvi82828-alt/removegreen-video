@@ -12,14 +12,22 @@ import { clearVideoDraft, loadVideoDraft, saveVideoDraft } from './videoDraft';
 import { BlogHome, BlogArticle } from './blog/BlogComponents';
 const trackEvent = (name, props = {}) => {
   if (typeof window === 'undefined') return;
-  const event = { name, path: window.location.pathname, props };
-  fetch('/api/_site/events', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(event),
-    keepalive: true,
-  }).catch(() => {});
-  window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: event }));
+  const analyticsTags = window.analyticsTags;
+  if (Array.isArray(analyticsTags)) analyticsTags.forEach((tag) => {
+    if (typeof tag === 'string' && tag) window.dispatchEvent(new CustomEvent('removegreen:analytics-tag', { detail: tag }));
+  });
+  const path = window.location.pathname;
+  const at = new Date().toISOString();
+  const safeProps = Object.fromEntries(Object.entries(props).filter(([, value]) => value != null && ['string', 'number', 'boolean'].includes(typeof value)));
+  const event = { name, path, at };
+  window.__shipsiteEvents = window.__shipsiteEvents || [];
+  window.__shipsiteEvents.push(event);
+  const body = JSON.stringify({ name, path, props: safeProps });
+  try {
+    if (navigator.sendBeacon) navigator.sendBeacon('/api/_site/events', new Blob([body], { type: 'application/json' }));
+    else fetch('/api/_site/events', { method: 'POST', body, keepalive: true }).then((response) => response.body?.cancel()).catch(() => {});
+  } catch { /* best effort */ }
+  window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: { ...event, props: safeProps } }));
 };
 
 function initAnalytics() {
@@ -2428,6 +2436,6 @@ function CookieBanner() {
   </aside>;
 }
 
-function App({ initialPath = '/' }) { const [path,setPath] = useState(initialPath); useEffect(()=>{ const onPop=()=>setPath(window.location.pathname.replace(/\/$/,'')||'/'); window.addEventListener('popstate',onPop); return()=>window.removeEventListener('popstate',onPop); },[]); useEffect(()=>{ try { const pending = JSON.parse(sessionStorage.getItem('removegreen_pending_export') || localStorage.getItem('removegreen_pending_export') || 'null'); const validPath = pending?.path && /^\/(remove-green-screen-from-video|green-screen-video-remover|chroma-key-online|tools\/video-background-changer)(\?|$)/.test(pending.path); if (path === '/' && validPath && (!pending.savedAt || Date.now() - pending.savedAt < 10 * 60 * 1000)) { window.location.replace(pending.path); return; } } catch { /* best effort */ } initAnalytics(); trackEvent('page_view',{page_path:path}); },[path]); let content; if (path === '/') content=<HomePage/>; else if (['/remove-green-screen-from-video','/green-screen-video-remover','/chroma-key-online','/tools/video-background-changer'].includes(path)) content=<SeoToolPage path={path}/>; else if (path === '/pricing') content=<PricingPage/>; else if (path === '/docs/credits') content=<CreditsGuidePage/>; else if (path === '/account') content=<AccountPage/>; else if (path === '/payment/success') content=<PaymentResultPage/>; else if (path === '/payment/cancel') content=<PaymentResultPage cancelled/>; else if (['/privacy','/terms','/refund','/cookie-policy','/acceptable-use','/disclaimer','/contact'].includes(path)) content=<LegalPage type={path.slice(1)}/>; else if (path === '/blog') content=<BlogHome/>; else if (path === '/feedback') content=<Suspense fallback={<section className="page-hero"><h1>Loading feedback…</h1></section>}><FeedbackPage/></Suspense>; else if (path === '/admin/feedback') content=<Suspense fallback={<section className="page-hero"><h1>Loading feedback…</h1></section>}><AdminFeedbackPage/></Suspense>; else if (path.startsWith('/blog/')) content=<BlogArticle slug={path.slice('/blog/'.length)}/>; else content=<><section className="page-hero"><h1>RemoveGreen</h1><p>This page is not available.</p></section><Footer/></>; return <div className="app"><Meta path={path}/><Header/>{content}<Suspense fallback={null}><FeedbackWidget/></Suspense><CookieBanner/></div>; }
+function App({ initialPath = '/' }) { const [path,setPath] = useState(initialPath); useEffect(()=>{ const onPop=()=>setPath(window.location.pathname.replace(/\/$/,'')||'/'); window.addEventListener('popstate',onPop); return()=>window.removeEventListener('popstate',onPop); },[]); useEffect(()=>{ try { const pending = JSON.parse(sessionStorage.getItem('removegreen_pending_export') || localStorage.getItem('removegreen_pending_export') || 'null'); const validPath = pending?.path && /^\/(remove-green-screen-from-video|green-screen-video-remover|chroma-key-online|tools\/video-background-changer)(\?|$)/.test(pending.path); if (path === '/' && validPath && (!pending.savedAt || Date.now() - pending.savedAt < 10 * 60 * 1000)) { window.location.replace(pending.path); return; } } catch { /* best effort */ } initAnalytics(); const navigation = performance.getEntriesByType('navigation')[0]; const props = { entrance: (!document.referrer || new URL(document.referrer).host !== window.location.host) && navigation?.type !== 'reload' }; if (document.referrer) { try { const referrer = new URL(document.referrer); if (referrer.host !== window.location.host) props.referrer = referrer.hostname; } catch { /* ignore invalid referrer */ } } const source = new URLSearchParams(window.location.search).get('utm_source'); if (source) props.utm_source = source; trackEvent('page_view',{...props,page_path:path}); },[path]); let content; if (path === '/') content=<HomePage/>; else if (['/remove-green-screen-from-video','/green-screen-video-remover','/chroma-key-online','/tools/video-background-changer'].includes(path)) content=<SeoToolPage path={path}/>; else if (path === '/pricing') content=<PricingPage/>; else if (path === '/docs/credits') content=<CreditsGuidePage/>; else if (path === '/account') content=<AccountPage/>; else if (path === '/payment/success') content=<PaymentResultPage/>; else if (path === '/payment/cancel') content=<PaymentResultPage cancelled/>; else if (['/privacy','/terms','/refund','/cookie-policy','/acceptable-use','/disclaimer','/contact'].includes(path)) content=<LegalPage type={path.slice(1)}/>; else if (path === '/blog') content=<BlogHome/>; else if (path === '/feedback') content=<Suspense fallback={<section className="page-hero"><h1>Loading feedback…</h1></section>}><FeedbackPage/></Suspense>; else if (path === '/admin/feedback') content=<Suspense fallback={<section className="page-hero"><h1>Loading feedback…</h1></section>}><AdminFeedbackPage/></Suspense>; else if (path.startsWith('/blog/')) content=<BlogArticle slug={path.slice('/blog/'.length)}/>; else content=<><section className="page-hero"><h1>RemoveGreen</h1><p>This page is not available.</p></section><Footer/></>; return <div className="app"><Meta path={path}/><Header/>{content}<Suspense fallback={null}><FeedbackWidget/></Suspense><CookieBanner/></div>; }
 
 export default App;
