@@ -88,6 +88,7 @@ export const BLOG_POSTS = [
   },
   {
     slug: 'how-to-export-transparent-video',
+    contextualLinks: [['transparent background removal guide', '/green-screen-remover-transparent'], ['DaVinci Resolve 20 green-screen steps', '/remove-green-screen-davinci-resolve-20'], ['CapCut green-screen steps', '/remove-green-screen-capcut'], ['Premiere Pro green-screen steps', '/remove-green-screen-premiere']],
     status: 'published',
     seoTitle: 'How to Export Video With a Transparent Background',
     title: 'How to Export Video With a Transparent Background',
@@ -134,6 +135,7 @@ export const BLOG_POSTS = [
   },
   {
     slug: 'how-to-remove-green-screen-from-video',
+    contextualLinks: [['transparent background removal', '/green-screen-remover-transparent'], ['DaVinci Resolve 20 green-screen steps', '/remove-green-screen-davinci-resolve-20'], ['CapCut green-screen steps', '/remove-green-screen-capcut'], ['Premiere Pro green-screen steps', '/remove-green-screen-premiere']],
     status: 'published',
     title: 'How to Remove a Green Screen From Video: A Beginner’s Guide',
     description: 'Follow a practical browser-based workflow to remove a green screen, refine the key, preview the result, and export the right video for your project.',
@@ -149,6 +151,7 @@ export const BLOG_POSTS = [
   },
   {
     slug: 'what-is-chroma-key-and-how-does-it-work',
+    contextualLinks: [['transparent background removal', '/green-screen-remover-transparent'], ['DaVinci Resolve 20 green-screen steps', '/remove-green-screen-davinci-resolve-20'], ['CapCut green-screen steps', '/remove-green-screen-capcut'], ['Premiere Pro green-screen steps', '/remove-green-screen-premiere']],
     status: 'published',
     title: 'What Is Chroma Key and How Does It Work?',
     description: 'Learn how chroma key separates a subject from a colored background, why green is common, and which shooting choices make a cleaner key.',
