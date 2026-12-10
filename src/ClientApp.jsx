@@ -10,25 +10,7 @@ import Scene03Explainer from './components/Scene03Explainer';
 import BeforeAfterSlider from './components/BeforeAfterSlider';
 import { clearVideoDraft, loadVideoDraft, saveVideoDraft } from './videoDraft';
 import { BlogHome, BlogArticle } from './blog/BlogComponents';
-const trackEvent = (name, props = {}) => {
-  if (typeof window === 'undefined') return;
-  const analyticsTags = window.analyticsTags;
-  if (Array.isArray(analyticsTags)) analyticsTags.forEach((tag) => {
-    if (typeof tag === 'string' && tag) window.dispatchEvent(new CustomEvent('removegreen:analytics-tag', { detail: tag }));
-  });
-  const path = window.location.pathname;
-  const at = new Date().toISOString();
-  const safeProps = Object.fromEntries(Object.entries(props).filter(([, value]) => value != null && ['string', 'number', 'boolean'].includes(typeof value)));
-  const event = { name, path, at };
-  window.__shipsiteEvents = window.__shipsiteEvents || [];
-  window.__shipsiteEvents.push(event);
-  const body = JSON.stringify({ name, path, props: safeProps });
-  try {
-    if (navigator.sendBeacon) navigator.sendBeacon('/api/_site/events', new Blob([body], { type: 'application/json' }));
-    else fetch('/api/_site/events', { method: 'POST', body, keepalive: true }).then((response) => response.body?.cancel()).catch(() => {});
-  } catch { /* best effort */ }
-  window.dispatchEvent(new CustomEvent('removegreen:analytics', { detail: { ...event, props: safeProps } }));
-};
+import { trackEvent } from './analytics';
 
 function initAnalytics() {
   if (typeof window === 'undefined') return;
@@ -910,7 +892,6 @@ function SubscriptionPlanCards({ requiredCredits, onClose }) {
 
 function Editor({ file, onReset, onReplaceFile, editorMode = 'remover', trackHome = false }) {
   const lifecycle = (name) => {
-    if (!trackHome) return;
     try { trackEvent(name); } catch { /* Analytics must never interrupt the tool. */ }
   };
   const [activeEditorMode, setActiveEditorMode] = useState(editorMode);
