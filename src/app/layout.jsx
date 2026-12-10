@@ -1,5 +1,6 @@
 import '../styles.css';
 import '../seo-pages.css';
+import AnalyticsTags from '../components/AnalyticsTags';
 
 export const metadata = {
   metadataBase: new URL('https://removegreen.video'),
@@ -32,5 +33,5 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body><AnalyticsTags />{children}</body></html>;
 }
