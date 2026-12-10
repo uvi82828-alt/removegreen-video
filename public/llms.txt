@@ -1,18 +1,56 @@
 # RemoveGreen.video
 
-RemoveGreen is a browser-first video green-screen remover. Standard Chroma Key processing is local; optional AI Green Screen Cleanup requires an upload and Credits.
+RemoveGreen is a browser-first green-screen video tool. Standard Chroma Key processing runs in the browser; optional AI Green Screen Cleanup requires sign-in and an explicit temporary upload.
 
-## Canonical pages
-- https://removegreen.video/
-- https://removegreen.video/remove-green-screen-from-video
-- https://removegreen.video/green-screen-video-remover
-- https://removegreen.video/chroma-key-online
-- https://removegreen.video/pricing
-- https://removegreen.video/docs/credits
+## Product and tools
+- https://removegreen.video/ — Main product page for browser-first green-screen removal and background replacement.
+- https://removegreen.video/remove-green-screen-from-video — Green-screen video tool with color sampling, key refinement, and export options.
+- https://removegreen.video/green-screen-video-remover — Overview of the online green-screen video remover.
+- https://removegreen.video/chroma-key-online — Online Chroma Key tool overview, including color selection, edge refinement, and spill controls.
+- https://removegreen.video/tools/video-background-changer — Replace a video background with a solid color, image, or video and export a composited video.
+- https://removegreen.video/pricing — Plans, exports, and Credits information.
+- https://removegreen.video/docs/credits — Guide to monthly Credits, expiry, plan changes, and reserved Credits.
 
-## Credits policy
-- Starter includes 200 monthly Credits; Creator includes 1,000; Pro includes 2,000.
-- Monthly Credits are valid during the current calendar month and unused Credits expire at month-end.
-- Same-month purchases and upgrades add to the current balance; they do not replace it.
-- At the next month rollover, the current active plan determines the new allowance.
-- Credits reserved for an active processing job remain protected until the job completes or fails.
+## Guides
+- https://removegreen.video/green-screen-remover-transparent — Guide to creating and checking a transparent green-screen cutout.
+- https://removegreen.video/remove-green-screen-davinci-resolve-20 — General DaVinci Resolve 20 green-screen workflow; not a RemoveGreen integration.
+- https://removegreen.video/remove-green-screen-capcut — General CapCut chroma-key workflow; not a RemoveGreen integration.
+- https://removegreen.video/remove-green-screen-premiere — General Premiere Pro Ultra Key workflow; not a RemoveGreen integration.
+- https://removegreen.video/blog — Public green-screen, Chroma Key, troubleshooting, and transparent-video guides.
+- https://removegreen.video/blog/how-to-remove-green-screen-from-video — Beginner workflow for keying, refining, previewing, and exporting green-screen footage.
+- https://removegreen.video/blog/how-to-remove-green-screen-without-installing-software — Browser-based green-screen workflow and its practical limits.
+- https://removegreen.video/blog/how-to-remove-green-spill — Diagnosing and reducing green spill without losing subject detail.
+- https://removegreen.video/blog/transparent-webm-black-background — Diagnosing black playback in transparent WebM files.
+- https://removegreen.video/blog/webm-vs-mp4-transparency — Comparing WebM and MP4 for transparent and composited video.
+- https://removegreen.video/blog/what-is-chroma-key-and-how-does-it-work — Explanation of color-based keying and how it produces a cutout.
+- https://removegreen.video/blog/green-screen-vs-blue-screen-whats-the-difference — Comparing green and blue screen production choices.
+- https://removegreen.video/blog/why-are-green-screens-used-in-video-production — Green-screen production basics and recording considerations.
+- https://removegreen.video/blog/how-to-choose-the-right-chroma-key-color — Choosing a key color based on the subject, wardrobe, lighting, and reflections.
+- https://removegreen.video/blog/how-to-preview-a-green-screen-cutout-before-exporting — Checking edges and transparency before export.
+- https://removegreen.video/blog/understanding-green-screen-removal-settings — How Strength, Edge, and Spill Removal affect a green-screen cutout.
+- https://removegreen.video/blog/fix-jagged-green-screen-edges — Diagnosing rough edges and adjusting a key carefully.
+- https://removegreen.video/blog/can-you-remove-green-screen-from-4k-video — 4K source footage, browser limits, and available export resolutions.
+- https://removegreen.video/blog/chroma-key-vs-ai-background-removal-whats-different — Comparing standard Chroma Key with optional AI cleanup.
+- https://removegreen.video/blog/when-should-you-use-green-screen-removal — Deciding when removal, a transparent cutout, or the original background is appropriate.
+- https://removegreen.video/blog/remove-green-screen-around-hair — Preserving fine hair detail while correcting green-screen edges.
+- https://removegreen.video/blog/how-to-fix-green-screen-shadows — Diagnosing backdrop shadows and improving the key safely.
+- https://removegreen.video/blog/how-to-remove-green-screen-reflections — Handling green reflections on glasses and other reflective surfaces.
+- https://removegreen.video/blog/why-does-my-subject-look-transparent-after-chroma-key — Diagnosing missing foreground opacity after keying.
+- https://removegreen.video/blog/how-to-fix-dark-faces-after-green-screen-removal — Distinguishing lost facial detail from spill and preview contrast.
+- https://removegreen.video/blog/how-to-remove-green-halos-around-a-subject — Diagnosing and reducing green outlines around a keyed subject.
+- https://removegreen.video/blog/how-to-fix-missing-body-parts-after-chroma-key — Finding why a key removes hands, clothing, or other foreground detail.
+- https://removegreen.video/blog/why-does-my-green-screen-look-noisy-or-grainy — Diagnosing noise, grain, and unstable edges in green-screen footage.
+- https://removegreen.video/blog/how-to-check-if-a-video-has-transparency — Testing whether a downloaded video actually preserves transparency.
+- https://removegreen.video/blog/how-to-play-transparent-webm-videos — Playing and compositing transparent WebM in a compatible destination.
+- https://removegreen.video/blog/what-is-an-alpha-channel-in-video — Explaining video alpha and how transparency works during compositing.
+- https://removegreen.video/blog/how-to-create-a-transparent-video-overlay — Creating, exporting, and verifying a transparent video overlay.
+
+## Policies and contact
+- https://removegreen.video/privacy — Privacy information covering processing, accounts, payments, cookies, and temporary files.
+- https://removegreen.video/terms — Terms for using the service, subscriptions, Credits, payments, and content.
+- https://removegreen.video/refund — Refund rules for plans, Credits, and eligible payment requests.
+- https://removegreen.video/cookie-policy — Cookie and analytics practices and consent information.
+- https://removegreen.video/acceptable-use — Rules for lawful uploads, processing, and prohibited content.
+- https://removegreen.video/disclaimer — Disclaimers about processing quality, AI outputs, compatibility, and user responsibility.
+- https://removegreen.video/contact — Contact information for privacy, refunds, support, and legal notices.
+- https://removegreen.video/feedback — Public form for product feedback and issue reports.
