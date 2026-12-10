@@ -62,6 +62,7 @@ Account/Credits:
 - `GET /api/credits/history` bearer token -> latest 20 ledger rows
 
 PayPal:
+- `GET /api/paypal/config` -> configured provider mode and the three monthly plan prices, Credits, and existing PayPal plan IDs; no credentials are exposed.
 - `POST /api/paypal/subscription/create` bearer token, body `{ "plan": "starter|creator|pro" }` -> PayPal approval URL
 - `POST /api/subscription/cancel` bearer token -> calls PayPal cancel and marks cancellation intent
 - `POST /api/webhooks/paypal` -> validates PayPal signature and processes subscription/payment lifecycle idempotently
