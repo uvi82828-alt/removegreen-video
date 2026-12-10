@@ -311,7 +311,17 @@ async function paypalWebhook(request: Request, env: Env): Promise<Response> {
   const webhookId = crypto.randomUUID();
   const inserted = await env.DB.prepare('INSERT OR IGNORE INTO webhook_events (id, provider, external_event_id, event_type, status, raw_json) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(webhookId, 'paypal', event.id, event.event_type, 'received', rawBody).run();
-  if (inserted.meta.changes === 0) return json({ data: { received: true, duplicate: true } });
+  if (inserted.meta.changes === 0) {
+    const existingEvent = await env.DB.prepare('SELECT status FROM webhook_events WHERE provider = \'paypal\' AND external_event_id = ?').bind(event.id).first<{ status: string }>();
+    if (!existingEvent || existingEvent.status === 'processed' || existingEvent.status === 'ignored') {
+      return json({ data: { received: true, duplicate: true } });
+    }
+    // A prior attempt may have failed on a temporary PayPal lookup or D1 error.
+    // Let PayPal's redelivery retry processing; credit ledger idempotency still
+    // prevents a previously applied grant from being applied twice.
+    await env.DB.prepare("UPDATE webhook_events SET status = 'received', error_message = NULL WHERE provider = 'paypal' AND external_event_id = ? AND status != 'processed'")
+      .bind(event.id).run();
+  }
 
   try {
     await processPayPalEvent(env, event);
