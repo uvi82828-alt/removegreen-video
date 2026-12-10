@@ -110,6 +110,7 @@ const routes: Array<{ method: string; pattern: RegExp; keys: string[]; handler: 
   ['GET', /^\/api\/account$/, [], account],
   ['GET', /^\/api\/credits$/, [], credits],
   ['GET', /^\/api\/credits\/history$/, [], creditHistory],
+  ['GET', /^\/api\/paypal\/config$/, [], paypalConfig],
   ['POST', /^\/api\/paypal\/subscription\/create$/, [], createSubscription],
   ['POST', /^\/api\/subscription\/cancel$/, [], cancelSubscription],
   ['POST', /^\/api\/webhooks\/paypal$/, [], paypalWebhook],
@@ -277,6 +278,18 @@ async function creditHistory(request: Request, env: Env): Promise<Response> {
   const { user } = await requireAuth(request, env);
   const rows = await env.DB.prepare('SELECT amount, type, feature, job_id, description, created_at FROM credit_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').bind(user.id).all();
   return json({ data: rows.results });
+}
+
+async function paypalConfig(_request: Request, env: Env): Promise<Response> {
+  const plans = (['starter', 'creator', 'pro'] as const).map((plan) => ({
+    plan,
+    priceCents: PLANS[plan].priceCents,
+    currency: 'USD',
+    interval: 'monthly',
+    credits: PLANS[plan].credits,
+    paypalPlanId: env[PLANS[plan].envPlanKey] || null,
+  }));
+  return json({ data: { provider: 'paypal', mode: env.PAYPAL_MODE || 'sandbox', plans } });
 }
 
 async function createSubscription(request: Request, env: Env): Promise<Response> {
