@@ -981,7 +981,7 @@ export const BLOG_POSTS = [
     "transparent-webm-black-background",
     "how-to-remove-green-screen-from-video"
   ]
-}
+},
   {
     slug: 'how-do-green-screens-work',
     status: 'published',
