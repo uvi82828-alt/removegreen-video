@@ -71,7 +71,7 @@ export function setAnalyticsConsent(value) {
 }
 
 export function trackEvent(name, params = {}) {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return false;
   const safeParams = Object.fromEntries(Object.entries(params).filter(([key, value]) => (
     typeof key === 'string' && value !== undefined && value !== null && ['string', 'number', 'boolean'].includes(typeof value)
   )));
