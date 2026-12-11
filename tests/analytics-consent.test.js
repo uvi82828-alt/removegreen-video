@@ -12,6 +12,8 @@ function setup(consent) {
     clarity: () => {},
     dispatchEvent: (event) => events.push(['local', event.detail]),
   };
+  globalThis.navigator = { sendBeacon: (url, blob) => { events.push(['beacon', url, blob]); return true; } };
+  globalThis.Blob = class Blob { constructor(parts, options) { this.parts = parts; this.type = options.type; } };
   globalThis.document = {
     getElementById: (id) => nodes.get(id),
     createElement: () => ({ setAttribute() {} }),
@@ -27,6 +29,8 @@ function cleanup() {
   delete globalThis.window;
   delete globalThis.document;
   delete globalThis.CustomEvent;
+  delete globalThis.navigator;
+  delete globalThis.Blob;
 }
 
 test('analytics consent gates the existing event channel', () => {
@@ -42,6 +46,25 @@ test('analytics consent gates the existing event channel', () => {
       assert.equal(events.filter((event) => event[0] === 'ga' && event[1] === 'event' && event[2] === 'task_start').length, 1);
       assert.equal(events.filter((event) => event[0] === 'plausible' && event[1] === 'task_start').length, 1);
     }
+  } finally { cleanup(); }
+});
+
+test('planned workflow events use the existing POST endpoint only after consent', () => {
+  try {
+    const events = setup('analytics');
+    globalThis.window.location = { pathname: '/remove-green-screen-from-video' };
+    trackEvent('task_start', { tool: 'green_screen' });
+    trackEvent('task_complete', { tool: 'green_screen' });
+    trackEvent('export', { format: 'webm' });
+    trackEvent('task_error', { reason: 'provider_error' });
+    trackEvent('tool_job', { outcome: 'error', next: 'retry' });
+    trackEvent('checkout', { plan: 'creator' });
+    const reports = events.filter((event) => event[0] === 'beacon');
+    assert.equal(reports.length, 6);
+    assert.ok(reports.every(([, url]) => url === '/api/_site/events'));
+    assert.deepEqual(JSON.parse(reports[0][2].parts[0]), {
+      name: 'task_start', path: '/remove-green-screen-from-video', props: { tool: 'green_screen' },
+    });
   } finally { cleanup(); }
 });
 
