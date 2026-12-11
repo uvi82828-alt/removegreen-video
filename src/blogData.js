@@ -169,7 +169,7 @@ export const BLOG_POSTS = [
   {
     slug: 'green-screen-vs-blue-screen-whats-the-difference',
     status: 'published',
-    title: "Green Screen vs Blue Screen: What's the Difference?",
+    title: "Blue Screen vs Green Screen: What's the Difference?",
     description: 'Compare green screens and blue screens for chroma key video, including subject color, lighting, spill, detail, and when each background can help.',
     category: 'green-screen', categoryLabel: 'Green Screen', readingTime: '9 min read', publishedAt: '2026-11-08', updatedAt: '2026-11-08', featured: false, primaryTool: '/remove-green-screen-from-video', heroImage: { src: '/images/blog/removegreen/green-vs-blue-screen-hero.png', width: 1672, height: 941, alt: 'Studio presenter framed between evenly lit green and blue screens for a chroma key comparison', caption: 'Green and blue are production choices: the better screen is the one that separates cleanly from the subject.' }, bodyImage: { src: '/images/blog/removegreen/green-vs-blue-screen-comparison.png', width: 1672, height: 941, alt: 'Editorial comparison of a subject filmed in front of a green screen and a blue screen, showing how screen color affects spill, lighting, and edge separation', caption: 'The better screen color is the one that creates cleaner separation from the subject with less spill, shadow, and fine-edge damage.' },
     faq: [
