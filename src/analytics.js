@@ -1,10 +1,10 @@
+import siteConfig from '../lib/site-config.json';
+
 const CONSENT_KEY = 'removegreen_cookie_consent';
 const GA_SCRIPT_ID = 'removegreen-ga4-script';
 const CLARITY_SCRIPT_ID = 'removegreen-clarity-script';
 const PLAUSIBLE_SCRIPT_ID = 'removegreen-plausible-script';
-const GA_MEASUREMENT_ID = 'G-VSN9P74PE5';
-const CLARITY_PROJECT_ID = 'z8ghtq79bz';
-const PLAUSIBLE_DOMAIN = 'removegreen.video';
+const ANALYTICS_TAGS = siteConfig.analyticsTags || {};
 
 function hasAnalyticsConsent() {
   if (typeof window === 'undefined') return false;
@@ -24,13 +24,13 @@ function initGa4() {
   window.dataLayer = window.dataLayer || [];
   window.gtag = window.gtag || function gtag() { window.dataLayer.push(arguments); };
   window.gtag('js', new Date());
-  window.gtag('config', GA_MEASUREMENT_ID, { send_page_view: false, anonymize_ip: true });
-  appendScript(GA_SCRIPT_ID, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`, { async: 'true' });
+  window.gtag('config', ANALYTICS_TAGS.ga4, { send_page_view: false, anonymize_ip: true });
+  appendScript(GA_SCRIPT_ID, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(ANALYTICS_TAGS.ga4)}`, { async: 'true' });
 }
 
 function initClarity(granted = hasAnalyticsConsent()) {
   window.clarity = window.clarity || function clarity() { (window.clarity.q = window.clarity.q || []).push(arguments); };
-  appendScript(CLARITY_SCRIPT_ID, `https://www.clarity.ms/tag/${encodeURIComponent(CLARITY_PROJECT_ID)}`, { async: 'true' });
+  appendScript(CLARITY_SCRIPT_ID, `https://www.clarity.ms/tag/${encodeURIComponent(ANALYTICS_TAGS.clarity)}`, { async: 'true' });
   window.clarity('consentv2', {
     ad_Storage: 'denied',
     analytics_Storage: granted ? 'granted' : 'denied',
@@ -39,17 +39,17 @@ function initClarity(granted = hasAnalyticsConsent()) {
 
 function initPlausible() {
   window.plausible = window.plausible || function plausible() { (window.plausible.q = window.plausible.q || []).push(arguments); };
-  appendScript(PLAUSIBLE_SCRIPT_ID, 'https://plausible.shipsolo.io/js/script.js', { defer: 'true', 'data-domain': PLAUSIBLE_DOMAIN });
+  appendScript(PLAUSIBLE_SCRIPT_ID, ANALYTICS_TAGS.plausible.src, { defer: 'true', 'data-domain': ANALYTICS_TAGS.plausible.domain });
 }
 
 export function initAnalytics() {
   if (typeof window === 'undefined') return false;
   const consent = hasAnalyticsConsent();
-  initClarity(consent);
+  if (ANALYTICS_TAGS.clarity) initClarity(consent);
   if (!consent) return false;
   if (!window.__removegreenAnalyticsInitialized) {
-    initGa4();
-    initPlausible();
+    if (ANALYTICS_TAGS.ga4) initGa4();
+    if (ANALYTICS_TAGS.plausible?.src && ANALYTICS_TAGS.plausible?.domain) initPlausible();
     window.__removegreenAnalyticsInitialized = true;
   }
   return true;
@@ -59,12 +59,12 @@ export function setAnalyticsConsent(value) {
   const granted = ['analytics', 'all'].includes(value);
   if (typeof window === 'undefined') return false;
   try { window.localStorage.setItem(CONSENT_KEY, value); } catch { /* best effort */ }
-  initClarity(granted);
+  if (ANALYTICS_TAGS.clarity) initClarity(granted);
   if (granted) {
     initAnalytics();
     window.requestAnimationFrame?.(() => initAnalytics());
   } else {
-    window[`ga-disable-${GA_MEASUREMENT_ID}`] = true;
+    if (ANALYTICS_TAGS.ga4) window[`ga-disable-${ANALYTICS_TAGS.ga4}`] = true;
     if (typeof window.clarity === 'function') window.clarity('consentv2', { ad_Storage: 'denied', analytics_Storage: 'denied' });
   }
   return granted;
