@@ -37,7 +37,7 @@ export default function Page() {
     </section>
     <section className="content-section">
       <h2>Export limits and what to do next</h2>
-      <p>Export limits depend on format and resolution: 720p exports are limited to 30 seconds, 1080p WebM to 60 seconds, and 1080p MP4 to 30 seconds. Under the current plan contract, 720p MP4 and transparent WebM exports use no credits; 1080p MP4 and transparent WebM use 2 credits per 5 seconds. Express WebM uses 5 credits per 5 seconds. Review the <a href="/pricing">plans and export details</a> before choosing an option; no separate price is implied here.</p>
+      <p>The free transparent WebM export supports clips up to 30 seconds at 720p. Other format, resolution, and duration options depend on current plan availability and export limits; review the <a href="/pricing">plans and export details</a> for paid options. The tool shows applicable Credits before a paid export starts, so check the current details rather than relying on an unverified price or limit.</p>
       <p>When the preview looks right, select an export that fits your clip and intended workflow. For editor-specific steps, continue with one of the guides below.</p>
     </section>
     <nav aria-label="Green-screen guides">
