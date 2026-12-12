@@ -12,9 +12,17 @@ export default {
     if (url.pathname === '/api/_site/events') {
       if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
       if (!env.DB) return Response.json({ error: 'Event storage unavailable' }, { status: 503 });
+      const contentType = request.headers.get('content-type') || '';
+      const contentLength = Number(request.headers.get('content-length') || 0);
+      if (!contentType.toLowerCase().includes('application/json')) {
+        return Response.json({ error: 'Content-Type must be application/json' }, { status: 415 });
+      }
+      if (contentLength > 16_384) return Response.json({ error: 'Event body too large' }, { status: 413 });
       let event;
       try {
-        event = await request.json();
+        const body = await request.text();
+        if (body.length > 16_384) return Response.json({ error: 'Event body too large' }, { status: 413 });
+        event = JSON.parse(body);
       } catch {
         return Response.json({ error: 'Invalid JSON' }, { status: 400 });
       }
