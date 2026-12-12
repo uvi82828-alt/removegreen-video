@@ -5,9 +5,12 @@ import siteConfig from "../../lib/site-config.json";
 
 export default function AnalyticsTags() {
   useEffect(() => {
+    const tags = siteConfig.analyticsTags || {};
+    window.analyticsTags = Object.values(tags).flatMap((value) => (
+      typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).filter((item) => typeof item === "string") : []
+    ));
     if (process.env.NEXT_PUBLIC_BUILD_ENV !== "production") return;
 
-    const tags = siteConfig.analyticsTags || {};
     const appendScript = (src, attributes = {}) => {
       const script = document.createElement("script");
       script.src = src;
