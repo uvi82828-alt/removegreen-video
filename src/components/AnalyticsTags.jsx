@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect } from "react";
-import siteConfig from "../../lib/site-config.json";
+import siteSettings from "../site-settings.js";
 
 export default function AnalyticsTags() {
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_BUILD_ENV !== "production") return;
 
-    const tags = siteConfig.analyticsTags || {};
+    const tags = siteSettings.analyticsTags || {};
     const appendScript = (src, attributes = {}) => {
       const script = document.createElement("script");
       script.src = src;

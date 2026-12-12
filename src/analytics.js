@@ -1,10 +1,10 @@
-import siteConfig from '../lib/site-config.json';
+import siteSettings from './site-settings.js';
 
 const CONSENT_KEY = 'removegreen_cookie_consent';
 const GA_SCRIPT_ID = 'removegreen-ga4-script';
 const CLARITY_SCRIPT_ID = 'removegreen-clarity-script';
 const PLAUSIBLE_SCRIPT_ID = 'removegreen-plausible-script';
-const ANALYTICS_TAGS = siteConfig.analyticsTags || {};
+const ANALYTICS_TAGS = siteSettings.analyticsTags || {};
 
 function hasAnalyticsConsent() {
   if (typeof window === 'undefined') return false;
