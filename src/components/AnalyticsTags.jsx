@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect } from "react";
-import siteConfig from "../../lib/site-config.json";
+import siteSettings from "../site-settings.js";
 
 export default function AnalyticsTags() {
   useEffect(() => {
-    const tags = siteConfig.analyticsTags || {};
+    const tags = siteSettings.analyticsTags || {};
     window.analyticsTags = Object.values(tags).flatMap((value) => (
       typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).filter((item) => typeof item === "string") : []
     ));
