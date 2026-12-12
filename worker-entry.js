@@ -21,11 +21,15 @@ export default {
       const validProps = (value) => value && typeof value === 'object' && !Array.isArray(value)
         && Object.keys(value).length <= 50
         && Object.entries(value).every(([key, item]) => key.length <= 100 && ['string', 'number', 'boolean'].includes(typeof item) && (typeof item !== 'string' || item.length <= 1000) && (typeof item !== 'number' || Number.isFinite(item)));
-      const serverOnlyEvents = new Set(['purchase', 'refund', 'checkout_started', 'checkout_completed']);
+      const acceptedEvents = new Set([
+        'page_view', 'tool_upload', 'task_start', 'task_complete', 'export',
+        'select_plan', 'checkout_created', 'checkout_failed', 'subscription_active',
+        'checkout_cancelled', 'subscription_returned',
+      ]);
       const props = event?.props === undefined ? {} : event.props;
       const sid = event?.sid === undefined || event.sid === '' ? null : event.sid;
       if (!event || typeof event.name !== 'string' || !/^[a-z][a-z0-9_]{1,39}$/.test(event.name)
-        || serverOnlyEvents.has(event.name)
+        || !acceptedEvents.has(event.name)
         || typeof event.path !== 'string' || !event.path.startsWith('/') || event.path.length > 2048
         || !validProps(props)
         || (sid !== null && (typeof sid !== 'string' || !/^[0-9a-f]{16}$/.test(sid)))) {
