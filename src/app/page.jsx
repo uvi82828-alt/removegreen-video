@@ -20,6 +20,17 @@ export default function Page() {
       <p>This workflow is suited to evenly lit green-screen footage with clear separation between the subject and background—for example, a presenter, tutorial, or product clip. It keys a selected color, so it is not a general-purpose remover for footage without a green screen. <a href="#upload">Upload a video to remove its green screen</a> and refine the result in the editor.</p>
     </section>
     <section className="content-section">
+      <h2>Remove a green screen in the browser</h2>
+      <p>The homepage tool removes a selected green-screen color from supported video; it is designed for footage with a green background, not as a general-purpose background remover. Results depend on lighting, motion, and how clearly the subject separates from the screen.</p>
+      <h3>Upload and preview your footage</h3>
+      <p>Use the <a href="#upload">video tool above</a> to upload an MP4, MOV, or WebM clip. Preview the footage, then use Auto Detect or sample a green area so you can inspect the keyed result before export.</p>
+      <h3>Adjust the key and inspect edges</h3>
+      <p>Refine Strength and Edge while checking hair and moving outlines in the preview. Adjust Spill Removal if the subject has a green tint, and revisit the sampled color if parts of the subject become transparent.</p>
+      <h3>Check transparent export</h3>
+      <p>When you need transparency, choose transparent WebM and verify the downloaded file in an editor or player that supports alpha, over both light and dark backgrounds. The preview checkerboard indicates transparency; it is not part of the exported video.</p>
+      <p><a href="#upload">Open the homepage green screen tool</a> to upload a clip, preview the key, and refine the result.</p>
+    </section>
+    <section className="content-section">
       <h2>Refine edges and reduce green spill</h2>
       <p>Adjust Strength to control how much of the selected color is removed, Edge to soften or tighten the outline, and Spill Removal to reduce green tint on the subject. Check hair and moving edges as the clip plays; if part of the subject turns transparent, revisit the sampled color and key settings.</p>
     </section>
