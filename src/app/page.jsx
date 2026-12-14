@@ -26,7 +26,8 @@ export default function Page() {
     <section className="content-section">
       <h2>Preview and export the keyed video</h2>
       <p>Compare the Original, Removed, and Compare views to inspect the source and keyed result. The checkerboard marks transparent areas in the preview, but is not part of the export. Check the subject against available backgrounds to spot edge artifacts before exporting.</p>
-      <p>Choose transparent WebM for a VP9 video with an alpha channel; transparency must be supported by the editor or player where you use it. The current free export supports clips up to 30 seconds at 720p without a watermark. If you choose a solid color, image, or video background instead, export the composited scene as MP4.</p>
+      <p>Choose transparent WebM for a VP9 video with an alpha channel; transparency must be supported by the editor or player where you use it. After downloading, open the file in its intended editor or a player that supports alpha and test it over both light and dark backgrounds. The checkerboard in the preview is only a transparency indicator, not part of the exported video. If you choose a solid color, image, or video background instead, export the composited scene as MP4.</p>
+      <p>For a focused green screen remove workflow, open the <a href="/chroma-key-online">online chroma key tool</a> to upload a clip, preview the key, and refine its edges before export.</p>
     </section>
     <section className="content-section" id="green-screen-removal-faq">
       <h2>Green screen remover FAQ</h2>
