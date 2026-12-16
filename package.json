@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:worker": "next build && opennextjs-cloudflare build",
+    "build:worker": "next build && opennextjs-cloudflare build --dangerouslyUseUnsupportedNextVersion",
     "preview": "wrangler dev",
     "deploy": "npm run build:worker && wrangler deploy",
     "test": "node --experimental-strip-types --test tests/*.test.js"
