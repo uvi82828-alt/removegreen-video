@@ -12,6 +12,31 @@ export default function Page() {
   return <>
     <ClientApp initialPath="/" />
     <section className="content-section">
+      <h2>Remove green screen in the homepage tool</h2>
+      <p>Use the <a href="#upload">green screen remover on this page</a> to upload an MP4, MOV, or WebM clip and start to green screen remove with chroma key controls. Standard preview processing runs in your browser.</p>
+    </section>
+    <section className="content-section">
+      <h2>Choose a sample and refine the edges</h2>
+      <p>Use Auto Detect or click a green patch in the preview to sample its color. Adjust Strength to key more or less of that color, Edge to soften or tighten the outline, and Spill Removal to reduce a green tint. Check hair and moving edges as you make small changes.</p>
+    </section>
+    <section className="content-section">
+      <h2>Check before and after on the same clip</h2>
+      <p>Switch between Original, Removed, and Compare in the tool to inspect the same footage before exporting. Move through several frames and check the subject outline as well as the background; uneven lighting, shadows, and motion blur can change the result from frame to frame.</p>
+    </section>
+    <section className="content-section">
+      <h2>Export transparent WebM or replace the background</h2>
+      <p>Choose transparent WebM when you need an alpha channel for compositing; the checkerboard is only a preview and is not included in the file. Alternatively, choose a solid color, image, or video background and export a composited MP4. Check transparent output in an alpha-compatible editor or player.</p>
+    </section>
+    <section className="content-section" id="homepage-green-screen-faq">
+      <h2>Frequently asked questions</h2>
+      <div className="faq-list">
+        <details><summary>How do I remove a green screen from video?</summary><p>Upload a supported clip in the <a href="#upload">homepage tool</a>, sample or automatically detect the green, refine the key, and inspect the preview before export.</p></details>
+        <details><summary>Can I keep the background transparent?</summary><p>Yes. Export transparent WebM for an alpha channel, then verify it in a player or editor that supports transparency.</p></details>
+        <details><summary>Can I replace the green background instead?</summary><p>Yes. Select a solid color, image, or video background in the tool and export the composite as MP4.</p></details>
+        <details><summary>Why might the edges look uneven?</summary><p>Uneven screen lighting, shadows, motion blur, or green spill can make keying harder. Adjust the controls gradually and inspect several frames.</p></details>
+      </div>
+    </section>
+    <section className="content-section">
       <h2>Green screen remover: a direct answer</h2>
       <p>A green screen remover uses chroma keying to make a selected green color transparent in footage that contains a green screen. Remove Green lets you upload a supported MP4, MOV, or WebM clip, detect or sample the green, preview the result, and refine Strength, Edge, and Spill Removal. <a href="#upload">Open the green screen remover above</a> to work on a clip on this page.</p>
     </section>
