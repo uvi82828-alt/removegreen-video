@@ -17,6 +17,7 @@ export default function Page() {
     </section>
     <section className="content-section">
       <h2>Choose a sample and refine the edges</h2>
+      <p>For the dedicated tool and its workflow, visit the <a href="/remove-green-screen">RemoveGreen green-screen remover</a>. For CapCut-specific steps, read the <a href="/blog/how-to-remove-green-screen-in-capcut">CapCut green-screen guide</a>.</p>
       <p>Use Auto Detect or click a green patch in the preview to sample its color. Adjust Strength to key more or less of that color, Edge to soften or tighten the outline, and Spill Removal to reduce a green tint. Check hair and moving edges as you make small changes.</p>
     </section>
     <section className="content-section">

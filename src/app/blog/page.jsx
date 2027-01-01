@@ -7,7 +7,7 @@ const groups = [
   { title: 'Chroma key principles', description: 'Understand color-based keying and how it separates a subject.', slugs: ['what-is-chroma-key-and-how-does-it-work', 'how-do-green-screens-work', 'chroma-key-vs-ai-background-removal-whats-different', 'how-to-choose-the-right-chroma-key-color'] },
   { title: 'Green screen vs. blue screen', description: 'Compare screen colors and choose what fits the shot.', slugs: ['green-screen-vs-blue-screen-whats-the-difference', 'why-are-green-screens-used-in-video-production'] },
   { title: 'Transparent video formats', description: 'Choose an output and verify transparency in its destination.', slugs: ['how-to-export-transparent-video', 'webm-vs-mp4-transparency', 'transparent-webm-black-background', 'what-is-an-alpha-channel-in-video', 'how-to-check-if-a-video-has-transparency', 'how-to-play-transparent-webm-videos', 'how-to-create-a-transparent-video-overlay'] },
-  { title: 'Software workflows', description: 'Explore browser-based and editor-specific ways to work with footage.', slugs: ['how-to-remove-green-screen-without-installing-software'] },
+  { title: 'Software workflows', description: 'Explore browser-based and editor-specific ways to work with footage.', slugs: ['how-to-remove-green-screen-without-installing-software', 'how-to-remove-green-screen-in-capcut'] },
 ];
 
 function GuideList({ slugs }) {
