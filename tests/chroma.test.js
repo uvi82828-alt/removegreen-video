@@ -28,8 +28,8 @@ test('edge and spill controls change processed pixels', () => {
   const soft = alphaForPixel(0, 15, 0, target, 62, 100, 35).alpha;
   assert.notEqual(tight, soft);
 
-  const noSpill = keyFrame({ data: new Uint8ClampedArray([0, 45, 0, 255]) }, target, { strength: 62, edge: 28, spill: 0 });
-  const heavySpill = keyFrame({ data: new Uint8ClampedArray([0, 45, 0, 255]) }, target, { strength: 62, edge: 28, spill: 100 });
+  const noSpill = keyFrame({ data: new Uint8ClampedArray([0, 45, 0, 255]) }, target, { strength: 50, edge: 28, spill: 0 });
+  const heavySpill = keyFrame({ data: new Uint8ClampedArray([0, 45, 0, 255]) }, target, { strength: 50, edge: 28, spill: 100 });
   assert.ok(heavySpill.data[1] < noSpill.data[1]);
 });
 
@@ -57,7 +57,7 @@ test('alpha stabilization allows a fully transparent pixel to disappear', () => 
 
 test('spill removal preserves opaque subject RGB and only corrects translucent edges', () => {
   const target = { r: 34, g: 197, b: 94 };
-  const settings = { strength: 62, edge: 28, spill: 100 };
+  const settings = { strength: 35, edge: 28, spill: 100 };
   const skin = keyFrame({ data: new Uint8ClampedArray([190, 130, 110, 255]) }, target, settings);
   assert.ok(skin.data[3] >= 245);
   assert.deepEqual(Array.from(skin.data.slice(0, 3)), [190, 130, 110]);

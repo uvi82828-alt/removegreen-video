@@ -185,7 +185,7 @@ def filter_for(settings):
 def probe_path(path, require_metadata=True):
     cmd = [
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=codec_name,pix_fmt,width,height,r_frame_rate,duration,color_space,color_range,color_transfer,color_primaries:stream_tags=ALPHA_MODE",
+        "-show_entries", "stream=codec_name,pix_fmt,width,height,r_frame_rate,duration,color_space,color_range,color_transfer,color_primaries:stream_tags=ALPHA_MODE:format=duration",
         "-of", "json", str(path),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -195,7 +195,8 @@ def probe_path(path, require_metadata=True):
     stream = data.get("streams", [{}])[0]
     rate = stream.get("r_frame_rate", "0/1").split("/")
     fps = float(rate[0]) / float(rate[1] or 1)
-    duration = float(stream.get("duration") or 0)
+    format_duration = float((data.get("format") or {}).get("duration") or 0)
+    duration = float(stream.get("duration") or format_duration or 0)
     if require_metadata and (not stream.get("width") or not stream.get("height") or duration <= 0):
         raise ValueError("video stream metadata is incomplete")
     tags = stream.get("tags") or {}
@@ -320,7 +321,10 @@ def encode(job):
             f"transfer={metadata['color_transfer']} primaries={metadata['color_primaries']}",
             flush=True,
         )
-        if metadata["width"] > 1920 or metadata["height"] > 1080 or metadata["fps"] > 30.0001 or metadata["duration"] > 60.0001:
+        # Browser/ffprobe timing can report nominal 30fps sources as 30.30fps
+        # (for example 30/1 time bases). Keep the source gate aligned with the
+        # frontend tolerance while still rejecting genuinely high-frame-rate input.
+        if metadata["width"] > 1920 or metadata["height"] > 1080 or metadata["fps"] > 30.5 or metadata["duration"] > 60.0001:
             raise ValueError("video exceeds maximum 1920x1080, 30fps, or 60 seconds")
         out = R2 / "_work" / f"output-{time.time_ns()}.webm"
         out.parent.mkdir(parents=True, exist_ok=True)

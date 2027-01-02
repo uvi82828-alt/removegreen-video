@@ -40,13 +40,16 @@ export function alphaForPixel(r, g, b, target, strength = 60, edge = 20, spill =
 
 export function keyFrame(imageData, target, settings) {
   const pixels = imageData.data;
+  // Keep the user-facing Strength scale intuitive: 80% maps to the previous
+  // 100% processing threshold, while the remaining range provides headroom.
+  const effectiveStrength = Number(settings?.strength ?? 60) * 1.25;
   for (let i = 0; i < pixels.length; i += 4) {
     const sourceAlpha = pixels[i + 3];
     // Preserve real transparency from an uploaded alpha video. Transparent WebM
     // frames commonly expose black RGB values with alpha=0; re-keying those RGB
     // values would incorrectly turn the transparent background opaque.
     if (sourceAlpha === 0) continue;
-    const result = alphaForPixel(pixels[i], pixels[i + 1], pixels[i + 2], target, settings.strength, settings.edge, settings.spill);
+    const result = alphaForPixel(pixels[i], pixels[i + 1], pixels[i + 2], target, effectiveStrength, settings.edge, settings.spill);
     pixels[i + 3] = Math.min(sourceAlpha, result.alpha);
     // Spill is an edge correction, not a global color grade. Fully retained
     // subject pixels (skin, clothes, hair interiors) keep their original RGB;

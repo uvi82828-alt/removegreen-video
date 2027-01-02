@@ -426,7 +426,8 @@ type WebmBody = { inputKey?: string; durationSeconds?: number; idempotencyKey?: 
 
 function validateWebmSettings(settings: WebmBody['settings'] = {}) {
   const out = { strength: Number(settings?.strength ?? 60), edge: Number(settings?.edge ?? 20), spill: Number(settings?.spill ?? 30), keyColor: String(settings?.keyColor || '#22c55e') };
-  for (const key of ['strength', 'edge', 'spill'] as const) if (!Number.isFinite(out[key]) || out[key] < 0 || out[key] > 100) throw new HttpError(400, 'INVALID_WEBM_SETTINGS', `${key} must be between 0 and 100`);
+  if (!Number.isFinite(out.strength) || out.strength < 0 || out.strength > 125) throw new HttpError(400, 'INVALID_WEBM_SETTINGS', 'strength must be between 0 and 125');
+  for (const key of ['edge', 'spill'] as const) if (!Number.isFinite(out[key]) || out[key] < 0 || out[key] > 100) throw new HttpError(400, 'INVALID_WEBM_SETTINGS', `${key} must be between 0 and 100`);
   if (!/^#[0-9a-f]{6}$/i.test(out.keyColor)) throw new HttpError(400, 'INVALID_KEY_COLOR', 'keyColor must be #RRGGBB');
   return out;
 }
@@ -472,10 +473,9 @@ async function createExpressWebmExport(request: Request, env: Env): Promise<Resp
   const body = await readJson<{ inputKey?: string; durationSeconds?: number; resolution?: string; freeExportId?: string; idempotencyKey?: string }>(request);
   const duration = Number(body.durationSeconds);
   const resolution = body.resolution === '1080p' ? '1080p' : body.resolution === '720p' ? '720p' : null;
-  const durationLimit = getExportDurationLimit('webm', resolution || '720p');
   if (!body.inputKey || !body.inputKey.startsWith(`tmp/${user.id}/`)) throw new HttpError(400, 'INVALID_INPUT_KEY', 'The source video does not belong to this account');
   if (!resolution) throw new HttpError(400, 'INVALID_RESOLUTION', 'Express export resolution must be 720p or 1080p');
-  if (!Number.isFinite(duration) || duration <= 0 || duration > durationLimit) throw new HttpError(400, 'INVALID_DURATION', `Express WebM ${resolution} export duration must be >0 and <=${durationLimit} seconds`);
+  if (!Number.isFinite(duration) || duration <= 0) throw new HttpError(400, 'INVALID_DURATION', 'Express WebM duration must be greater than 0 seconds');
   const input = await env.DB.prepare("SELECT r2_key FROM upload_objects WHERE user_id = ? AND r2_key = ? AND status IN ('authorized','uploaded','attached') LIMIT 1").bind(user.id, body.inputKey).first<{ r2_key: string }>();
   if (!input) throw new HttpError(404, 'INPUT_NOT_FOUND', 'Upload the source video before exporting');
 
@@ -569,6 +569,9 @@ async function completeWebmExport(request: Request, env: Env, _ctx: ExecutionCon
   if (body.status === 'completed') {
     const output = env.R2_BUCKET ? await env.R2_BUCKET.head(job.output_key) : null;
     if (!output) throw new HttpError(409, 'OUTPUT_NOT_FOUND', 'Encoder reported completed but the R2 output object is missing');
+    const outputMime = String(output.httpMetadata?.contentType || '').split(';', 1)[0].trim().toLowerCase();
+    if (!output.size || output.size <= 0) throw new HttpError(409, 'OUTPUT_EMPTY', 'Encoder reported completed but the R2 output object is empty');
+    if (outputMime !== 'video/webm') throw new HttpError(409, 'OUTPUT_INVALID_MIME', `Encoder output MIME must be video/webm, received ${outputMime || 'unknown'}`);
     if (job.status !== 'completed' && job.status !== 'failed') {
       const credits = Number(job.credits_reserved || 0);
       const statements = [env.DB.prepare("UPDATE transparent_exports SET status='completed', credits_consumed=credits_consumed + ?, credits_reserved=0, output_bytes=?, completed_at=CURRENT_TIMESTAMP WHERE id=? AND status NOT IN ('completed','failed')").bind(credits, Number(body.outputBytes || 0), params.id)];
@@ -693,8 +696,7 @@ async function createAiEnhance(request: Request, env: Env): Promise<Response> {
   if (!body.inputKey) throw new HttpError(400, 'MISSING_INPUT_KEY', 'inputKey is required');
   const duration = Number(body.durationSeconds);
   const pricingConfig = parseAiPricingConfig(env.AI_PRICING_CONFIG);
-  const maxDuration = pricingConfig.aiEnhance.maxDurationSeconds;
-  if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) throw new HttpError(400, 'INVALID_DURATION', `AI Enhance duration must be >0 and <=${maxDuration}s`);
+  if (!Number.isFinite(duration) || duration <= 0) throw new HttpError(400, 'INVALID_DURATION', 'AI Enhance duration must be greater than 0 seconds');
   const creditsNeeded = aiEnhanceCredits(env, duration);
   const idempotencyKey = body.idempotencyKey || `ai_enhance:${body.inputKey}:${duration}:${body.resolution || 'source'}`;
   const existing = await env.DB.prepare('SELECT id, status, output_key FROM ai_jobs WHERE user_id = ? AND idempotency_key = ?').bind(user.id, idempotencyKey).first<{ id: string; status: JobStatus; output_key: string | null }>();

@@ -1,6 +1,6 @@
 # RemoveGreen.video Terms of Service
 
-**Last updated:** 2026-11-04
+**Last updated:** 2026-12-05
 
 These Terms govern your use of https://removegreen.video and related services from **Eric (individual operator)** ("RemoveGreen," "we," "us"). By using the Service, you agree to these Terms. If you do not agree, do not use it.
 
@@ -11,6 +11,8 @@ You must be at least **12 years old**. If you are under the age of legal majorit
 ## 2. Service
 
 RemoveGreen provides browser-based Chroma Key processing, video export, temporary file processing, AI Enhance and, when available, AI Background features. Features, limits, supported codecs, retention periods and pricing may change. We do not promise uninterrupted or error-free operation.
+
+Long-duration processing may be subject to operational constraints, including limits imposed by underlying AI or processing providers, the Service's 500MB upload limit, processing or queue timeouts, available compute capacity, and your available Credits. A feature may accept a long video at the application layer but still fail, take longer to complete, or require additional Credits because of those constraints.
 
 ## 3. Local and cloud processing
 

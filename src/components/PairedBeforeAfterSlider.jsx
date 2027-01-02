@@ -39,11 +39,32 @@ function usePairedVideoRenderer(videoRef, canvasRef, position) {
     if (!video || !canvas) return undefined;
 
     let disposed = false;
+    let fallbackStarted = false;
+    let fallbackTimer = 0;
+    let objectUrl = '';
     canvas.width = 960;
     canvas.height = 540;
     video.muted = true;
     video.playsInline = true;
     video.loop = true;
+    video.preload = 'auto';
+
+    const loadBlobFallback = async () => {
+      if (disposed || fallbackStarted || video.readyState >= HTMLMediaElement.HAVE_METADATA) return;
+      fallbackStarted = true;
+      try {
+        const response = await fetch(video.currentSrc || video.src, { cache: 'force-cache' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (disposed || !blob.size) return;
+        objectUrl = URL.createObjectURL(blob);
+        video.src = objectUrl;
+        video.load();
+        start();
+      } catch {
+        // Keep the original media error path; the canvas remains empty if both fail.
+      }
+    };
 
     const draw = () => {
       if (disposed) return;
@@ -68,6 +89,7 @@ function usePairedVideoRenderer(videoRef, canvasRef, position) {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") start();
     };
+    fallbackTimer = window.setTimeout(() => { void loadBlobFallback(); }, 2500);
     const card = canvas.closest(".use-case-slider-card");
     const observer = typeof IntersectionObserver === "function" && card
       ? new IntersectionObserver((entries) => {
@@ -95,6 +117,8 @@ function usePairedVideoRenderer(videoRef, canvasRef, position) {
         else window.cancelAnimationFrame(frameRef.current);
       }
       video.pause();
+      window.clearTimeout(fallbackTimer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
       video.removeEventListener("loadeddata", start);
       video.removeEventListener("loadeddata", draw);
       video.removeEventListener("canplay", onCanPlay);

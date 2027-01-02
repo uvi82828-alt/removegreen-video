@@ -11,6 +11,7 @@ import BeforeAfterSlider from './components/BeforeAfterSlider';
 import { clearVideoDraft, loadVideoDraft, saveVideoDraft } from './videoDraft';
 import { BlogHome, BlogArticle } from './blog/BlogComponents';
 import { initAnalytics, setAnalyticsConsent, trackEvent } from './analytics';
+import { ExportError, formatExportStatusError, getExportFailureLabel, validateExportArtifact } from './exportValidation';
 
 const FeedbackWidget = lazy(() => import('./components/FeedbackSystem').then((module) => ({ default: module.FeedbackWidget })));
 const ResultFeedback = lazy(() => import('./components/FeedbackSystem').then((module) => ({ default: module.ResultFeedback })));
@@ -26,6 +27,17 @@ const EXPRESS_EXPORT_CREDITS_PER_5_SECONDS = 5;
 // Keep all user-facing video exports on the single-concurrency cloud encoder.
 // This prevents ffmpeg.wasm/Canvas encoding from consuming server/browser CPU.
 const CLOUD_EXPORT_RESOLUTION = '720p';
+const MAX_SOURCE_WIDTH = 1280;
+const MAX_SOURCE_HEIGHT = 720;
+const MAX_SOURCE_FPS = 30;
+const MAX_SOURCE_FPS_TOLERANCE = 30.5;
+const EXTREME_KEY_THRESHOLD = 95;
+const HIGH_KEY_THRESHOLD = 80;
+const STRENGTH_ENGINE_SCALE = 1.25;
+
+function getEngineSettings(settings) {
+  return { ...settings, strength: Math.min(125, Number(settings?.strength ?? 60) * STRENGTH_ENGINE_SCALE) };
+}
 
 function get1080pExportCredits(videoDuration) {
   return Math.max(2, Math.ceil(videoDuration / 5) * HD_EXPORT_CREDITS_PER_5_SECONDS);
@@ -278,6 +290,18 @@ function triggerDownload(blob, fileName) {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(href), 3000);
+}
+
+async function downloadExportArtifact(url, fileName, expectedMime, stage) {
+  let response;
+  try {
+    response = await fetch(url, { cache: 'no-store' });
+  } catch (error) {
+    throw new ExportError(stage, error instanceof Error ? error.message : 'the download request failed', 'DOWNLOAD_NETWORK_FAILED');
+  }
+  if (!response.ok) throw new ExportError(stage, `the download endpoint returned HTTP ${response.status}`, 'DOWNLOAD_HTTP_FAILED');
+  const blob = validateExportArtifact(await response.blob(), expectedMime, stage);
+  triggerDownload(blob, fileName);
 }
 
 async function exportPngSequence(video, target, settings, background, onProgress, fileName) {
@@ -607,6 +631,57 @@ function getUploadContentType(source) {
   return inferred || (source?.type && source.type !== 'application/octet-stream' ? source.type : 'application/octet-stream');
 }
 
+async function readVideoExportMetadata(video) {
+  if (!video || video.readyState < 1) throw new Error('Video metadata is still loading. Wait a moment and try again.');
+  const width = Number(video.videoWidth);
+  const height = Number(video.videoHeight);
+  const duration = Number(video.duration);
+  if (!width || !height || !Number.isFinite(duration) || duration <= 0) {
+    throw new Error('Could not read the video dimensions or duration. Reload the video and try again.');
+  }
+
+  let fps = null;
+  let stream = null;
+  try {
+    if (typeof video.captureStream === 'function') {
+      stream = video.captureStream();
+      const track = stream.getVideoTracks?.()[0];
+      const measured = Number(track?.getSettings?.().frameRate);
+      if (Number.isFinite(measured) && measured > 0) fps = measured;
+    }
+  } catch {
+    // Some mobile browsers expose captureStream but not frameRate settings.
+  } finally {
+    stream?.getTracks?.().forEach((track) => track.stop());
+  }
+
+  return { width, height, duration, fps };
+}
+
+async function validateVideoExportPreflight(video, settings, { enforceLimits = true } = {}) {
+  const metadata = await readVideoExportMetadata(video);
+  if (!enforceLimits) return { ok: true, metadata, warning: '' };
+  if (metadata.width > MAX_SOURCE_WIDTH || metadata.height > MAX_SOURCE_HEIGHT) {
+    return { ok: false, upgradeRequired: true, metadata, message: `This video is ${metadata.width}×${metadata.height}. Free exports support up to 720p. Upgrade to a paid plan to export higher-resolution video.` };
+  }
+  if (metadata.fps !== null && metadata.fps > MAX_SOURCE_FPS_TOLERANCE) {
+    return { ok: false, metadata, message: `This video is ${metadata.fps.toFixed(2)} FPS. Export supports source video up to ${MAX_SOURCE_FPS} FPS.` };
+  }
+  const extreme = ['edge', 'spill'].filter((key) => Number(settings?.[key]) >= EXTREME_KEY_THRESHOLD);
+  if (extreme.length) {
+    const labels = extreme.map((key) => key === 'edge' ? 'Edge' : 'Spill Removal').join(' and ');
+    return { ok: false, metadata, message: `${labels} is set extremely high. Lower it below ${EXTREME_KEY_THRESHOLD}% to avoid flickering, missing edges, or transparent areas being removed.` };
+  }
+  const high = ['edge', 'spill'].filter((key) => Number(settings?.[key]) >= HIGH_KEY_THRESHOLD);
+  const warnings = [];
+  if (high.length) {
+    const labels = high.map((key) => key === 'edge' ? 'Edge' : 'Spill Removal').join(' and ');
+    warnings.push(`${labels} is high and may over-process subject edges or green spill.`);
+  }
+  if (metadata.fps === null) warnings.push('FPS could not be read in this browser; the server will validate it before encoding.');
+  return { ok: true, metadata, warning: warnings.join(' ') };
+}
+
 async function exportMp4ThroughServer(file, video, target, settings, background, resolution, onProgress, foregroundJobId = '', foregroundMode = '', preUploadedForegroundKey = '') {
   const token = localStorage.getItem('removegreen_token');
   if (!token) throw new Error('Sign in with Google before exporting MP4.');
@@ -634,7 +709,7 @@ async function exportMp4ThroughServer(file, video, target, settings, background,
     backgroundKey = await upload(background.file, background.mode === 'image' ? 'background_image' : 'background_video');
   }
   onProgress('Starting MP4 encoding…');
-  const createResponse = await fetch('/api/exports/mp4', { method: 'POST', headers, body: JSON.stringify({ inputKey, foregroundKey, foregroundJobId: foregroundJobId || undefined, durationSeconds: Number(video.duration || 0), target, settings: { ...settings, resolution, foregroundMode: hasTransparentForeground ? 'transparent-webm' : 'chroma-key' }, background: { mode: background.mode, color: background.solidColor, key: backgroundKey, fit: background.fit } }) });
+  const createResponse = await fetch('/api/exports/mp4', { method: 'POST', headers, body: JSON.stringify({ inputKey, foregroundKey, foregroundJobId: foregroundJobId || undefined, durationSeconds: Number(video.duration || 0), target, settings: { ...getEngineSettings(settings), resolution, foregroundMode: hasTransparentForeground ? 'transparent-webm' : 'chroma-key' }, background: { mode: background.mode, color: background.solidColor, key: backgroundKey, fit: background.fit } }) });
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.exportId) throw new Error(created.error?.message || 'Could not start MP4 export.');
   const exportId = created.data.exportId;
@@ -655,12 +730,9 @@ async function exportMp4ThroughServer(file, video, target, settings, background,
     if (!statusResponse) throw new Error(`Could not reach the MP4 export status endpoint: ${statusFetchError instanceof Error ? statusFetchError.message : 'network request failed'}`);
     const status = await statusResponse.json();
     if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read MP4 export status.');
-    if (status.data?.status === 'failed') throw new Error(status.data.error_message || 'MP4 encoding failed.');
+      if (status.data?.status === 'failed') throw formatExportStatusError('MP4 server generation', status.data.status, status.data.error_message || 'the encoder reported a failure');
     if (status.data?.status === 'completed' && status.data.downloadUrl) {
-      const link = document.createElement('a');
-      link.href = status.data.downloadUrl;
-      link.download = `${formatExportName(file.name, 'background')}.mp4`;
-      link.click();
+      await downloadExportArtifact(status.data.downloadUrl, `${formatExportName(file.name, 'background')}.mp4`, 'video/mp4', 'MP4 download');
       onProgress('MP4 export complete');
       return;
     }
@@ -720,7 +792,7 @@ async function exportWebmThroughServer(file, video, target, settings, resolution
   if (!put.ok) throw new Error('WebM source upload failed.');
   const keyColor = `#${[target.r, target.g, target.b].map((value) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
   onProgress('Starting transparent WebM encoding…');
-  const createResponse = await fetch('/api/exports/webm', { method: 'POST', headers, body: JSON.stringify({ inputKey: upload.data.key, durationSeconds: video.duration, idempotencyKey: `webm_export:${crypto.randomUUID()}`, target, settings: { ...settings, resolution, keyColor } }) });
+  const createResponse = await fetch('/api/exports/webm', { method: 'POST', headers, body: JSON.stringify({ inputKey: upload.data.key, durationSeconds: video.duration, idempotencyKey: `webm_export:${crypto.randomUUID()}`, target, settings: { ...getEngineSettings(settings), resolution, keyColor } }) });
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.exportId) throw new Error(created.error?.message || 'Could not start transparent WebM export.');
   const exportId = created.data.exportId;
@@ -731,9 +803,9 @@ async function exportWebmThroughServer(file, video, target, settings, resolution
       const statusResponse = await fetch(`/api/exports/webm/${exportId}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
       const status = await statusResponse.json();
       if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read transparent WebM export status.');
-      if (status.data?.status === 'failed') throw new Error(status.data.error_message || 'Transparent WebM encoding failed.');
+      if (status.data?.status === 'failed') throw formatExportStatusError('WebM server generation', status.data.status, status.data.error_message || 'the encoder reported a failure');
       if (status.data?.status === 'completed' && status.data.downloadUrl) {
-        const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = `${formatExportName(file.name, 'transparent')}.webm`; link.click();
+        await downloadExportArtifact(status.data.downloadUrl, `${formatExportName(file.name, 'transparent')}.webm`, 'video/webm', 'Transparent WebM download');
         onProgress('Transparent WebM export complete'); return;
       }
       onProgress(status.data?.status === 'queued' ? 'Queued — the transparent encoder will start automatically.' : `Encoding transparent WebM… ${status.data?.status || 'processing'}`);
@@ -761,18 +833,18 @@ async function exportExpressWebmThroughServer(context, onProgress) {
   const created = await createResponse.json();
   if (!createResponse.ok) throw new Error(created.error?.message || 'Could not start Express Export.');
   if (created.data?.status === 'completed' && created.data.downloadUrl) {
-    const link = document.createElement('a'); link.href = created.data.downloadUrl; link.download = 'removegreen-express.webm'; link.click(); onProgress('Express Export complete'); return;
+    await downloadExportArtifact(created.data.downloadUrl, 'removegreen-express.webm', 'video/webm', 'Express WebM download'); onProgress('Express Export complete'); return;
   }
   const jobId = created.data?.jobId;
   if (!jobId) throw new Error('Express Export did not return a job ID.');
-  for (let attempt = 0; attempt < 240; attempt += 1) {
+  for (let attempt = 0; attempt < 1200; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const statusResponse = await fetch(`/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     const status = await statusResponse.json();
     if (!statusResponse.ok) throw new Error(status.error?.message || 'Could not read Express Export status.');
-    if (status.data?.status === 'failed') throw new Error(status.data.error_message || 'Express Export failed.');
+    if (status.data?.status === 'failed') throw formatExportStatusError('Express server generation', status.data.status, status.data.error_message || 'the encoder reported a failure');
     if (status.data?.status === 'completed' && status.data.downloadUrl) {
-      const link = document.createElement('a'); link.href = status.data.downloadUrl; link.download = 'removegreen-express.webm'; link.click(); onProgress('Express Export complete'); return;
+      await downloadExportArtifact(status.data.downloadUrl, 'removegreen-express.webm', 'video/webm', 'Express WebM download'); onProgress('Express Export complete'); return;
     }
     onProgress(status.data?.status === 'queued' ? 'Express Export queued…' : `Express Export processing… ${status.data?.status || 'starting'}`);
   }
@@ -841,7 +913,7 @@ async function enhanceWithAiThroughServer(file, video, onProgress) {
   const created = await createResponse.json();
   if (!createResponse.ok || !created.data?.jobId) throw new Error(created.error?.message || 'Could not start AI Enhance.');
   const jobId = created.data.jobId;
-  for (let attempt = 0; attempt < 240; attempt += 1) {
+  for (let attempt = 0; attempt < 1200; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     const statusResponse = await fetchAiRequest(`/api/jobs/${jobId}`, { headers: { Authorization: `Bearer ${token}` } }, 'Reading AI job status');
     const status = await statusResponse.json();
@@ -854,15 +926,38 @@ async function enhanceWithAiThroughServer(file, video, onProgress) {
   throw new Error('AI Enhance timed out. The job remains visible in your account history.');
 }
 
-function SubscriptionPlanCards({ requiredCredits, onClose }) {
+function PlanCheckoutButton({ plan, source = 'pricing', className = 'primary-button', children }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const start = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const planKey = plan.name.toLowerCase();
+    if (!['starter', 'creator', 'pro'].includes(planKey)) { window.location.assign(plan.href); return; }
+    const token = localStorage.getItem('removegreen_token');
+    if (!token) { window.location.assign(plan.href); return; }
+    setBusy(true); setError(''); trackEvent('checkout_started', { plan: planKey, source });
+    try {
+      const response = await fetch('/api/paypal/subscription/create', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ plan: planKey }) });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || !body.data?.approvalUrl) throw new Error(body.error?.message || 'Unable to create subscription.');
+      trackEvent('checkout_created', { plan: plan.name.toLowerCase(), source });
+      window.location.assign(body.data.approvalUrl);
+    } catch (checkoutError) {
+      trackEvent('checkout_failed', { plan: plan.name.toLowerCase(), source, reason: checkoutError instanceof Error ? checkoutError.message : 'provider_response' });
+      setError(checkoutError instanceof Error ? checkoutError.message : 'Unable to create subscription.');
+      setBusy(false);
+    }
+  };
+  return <span className="plan-checkout-action"><a className={className} href={plan.href} aria-busy={busy} onClick={start}>{busy ? 'Opening PayPal…' : children}</a>{error && <small className="notice" role="alert">{error}</small>}</span>;
+}
+
+function SubscriptionPlanCards({ requiredCredits, onClose, upgradeReason = '' }) {
   return <div className="subscription-plan-dialog" role="dialog" aria-modal="true" aria-labelledby="subscription-plan-title">
-    <span className="eyebrow">CREDITS REQUIRED</span>
-    <h3 id="subscription-plan-title">Choose a plan to continue</h3>
-    <p>This operation needs <strong>{requiredCredits} Credits</strong>. Your available balance is not enough to start it.</p>
-    <div className="subscription-plan-grid">{SUBSCRIPTION_PLANS.map((plan) => <a className={`subscription-plan-card ${plan.recommended ? 'recommended' : ''}`} href={plan.href} key={plan.name} onClick={() => trackEvent('select_plan', { plan: plan.name.toLowerCase(), source: 'credit_gate' })}>
-      {plan.recommended && <span className="subscription-plan-badge">Recommended</span>}
-      <strong>{plan.name}</strong><b>{plan.price}</b><span>{plan.credits}</span><em>Choose plan →</em>
-    </a>)}</div>
+    <span className="eyebrow">{upgradeReason ? 'UPGRADE FOR HIGHER QUALITY' : 'CREDITS REQUIRED'}</span>
+    <h3 id="subscription-plan-title">{upgradeReason ? 'Continue with a paid export' : 'Choose a plan to continue'}</h3>
+    <p>{upgradeReason || <>This operation needs <strong>{requiredCredits} Credits</strong>. Your available balance is not enough to start it.</>}</p>
+    <div className="subscription-plan-grid">{SUBSCRIPTION_PLANS.map((plan) => <PlanCheckoutButton key={plan.name} plan={plan} source="credit_gate" className={`subscription-plan-card ${plan.recommended ? 'recommended' : ''}`}><>{plan.recommended && <span className="subscription-plan-badge">Recommended</span>}<strong>{plan.name}</strong><b>{plan.price}</b><span>{plan.credits}</span><em>Choose plan →</em></></PlanCheckoutButton>)}</div>
     <button className="dialog-close cancel-button subscription-dismiss" type="button" onClick={onClose}>Not now</button>
   </div>;
 }
@@ -870,14 +965,14 @@ function SubscriptionPlanCards({ requiredCredits, onClose }) {
 function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
   const [activeEditorMode, setActiveEditorMode] = useState(editorMode);
   const isBackgroundEditor = activeEditorMode === 'background';
-  const videoRef = useRef(null); const canvasRef = useRef(null); const bgInput = useRef(null); const replaceInputRef = useRef(null); const bgMediaRef = useRef(null); const aiForegroundVideoRef = useRef(null); const aiBackgroundVideoRef = useRef(null); const compareStageRef = useRef(null); const compareDraggingRef = useRef(false); const comparePositionRef = useRef(50); const previousAlphaRef = useRef(null); const pendingResumeRef = useRef(false); const exportLockRef = useRef(false); const expressExportLockRef = useRef(false); const expressActiveRef = useRef(false);
+  const videoRef = useRef(null); const canvasRef = useRef(null); const bgInput = useRef(null); const replaceInputRef = useRef(null); const bgMediaRef = useRef(null); const aiForegroundVideoRef = useRef(null); const aiBackgroundVideoRef = useRef(null); const compareStageRef = useRef(null); const compareDraggingRef = useRef(false); const comparePositionRef = useRef(50); const previousAlphaRef = useRef(null); const pendingResumeRef = useRef(false); const exportLockRef = useRef(false); const expressExportLockRef = useRef(false); const expressActiveRef = useRef(false); const lastExportRequestRef = useRef({});
   const draft = readEditorDraft();
   const draftIsSameEditor = draft.editorMode === editorMode;
   const defaultMode = isBackgroundEditor ? 'solid' : 'transparent';
   const [settings, setSettings] = useState(() => ({ ...initialSettings, ...(draft.settings || {}) })); const [target, setTarget] = useState(() => draft.target || { r: 34, g: 197, b: 94 });
   const [videoAspect, setVideoAspect] = useState(16 / 9); const [aiPreviewBackground, setAiPreviewBackground] = useState(isBackgroundEditor ? 'white' : 'checker');
   const [aiDownloadUrl, setAiDownloadUrl] = useState(''); const [aiDownloadBusy, setAiDownloadBusy] = useState(false);
-  const [mode, setMode] = useState(() => draftIsSameEditor ? (draft.mode || defaultMode) : defaultMode); const [previewBackground, setPreviewBackground] = useState(() => draftIsSameEditor ? (draft.previewBackground || (isBackgroundEditor ? 'white' : 'checker')) : (isBackgroundEditor ? 'white' : 'checker')); const [view, setView] = useState('removed'); const [backgroundPreviewReady, setBackgroundPreviewReady] = useState(!isBackgroundEditor); const [backgroundPreviewProgress, setBackgroundPreviewProgress] = useState(0); const [playing, setPlaying] = useState(false); const [currentTime, setCurrentTime] = useState(0); const [duration, setDuration] = useState(0); const [backgroundForegroundFile, setBackgroundForegroundFile] = useState(null); const [backgroundForegroundUploadKey, setBackgroundForegroundUploadKey] = useState(''); const [backgroundPreviewBusy, setBackgroundPreviewBusy] = useState(false); const [comparePosition, setComparePosition] = useState(50); const [bg, setBg] = useState(null); const [bgFile, setBgFile] = useState(null); const [bgType, setBgType] = useState(null); const [bgVersion, setBgVersion] = useState(0); const [solidColor, setSolidColor] = useState(() => draftIsSameEditor ? (draft.solidColor || (isBackgroundEditor ? '#FFFFFF' : '#17201a')) : (isBackgroundEditor ? '#FFFFFF' : '#17201a')); const [fit, setFit] = useState('cover'); const [notice, setNotice] = useState('Green detected automatically'); const [aiNotice, setAiNotice] = useState(''); const [aiConfirmOpen, setAiConfirmOpen] = useState(false); const [aiBusy, setAiBusy] = useState(false); const [aiProgress, setAiProgress] = useState('Preparing AI Enhance…'); const [aiResultUrl, setAiResultUrl] = useState(''); const [aiResultJobId, setAiResultJobId] = useState(''); const [aiForegroundFile, setAiForegroundFile] = useState(null); const [aiPreviewUrl, setAiPreviewUrl] = useState(''); const [exportOpen, setExportOpen] = useState(false); const [exportConfirmOpen, setExportConfirmOpen] = useState(false); const [subscriptionPlansOpen, setSubscriptionPlansOpen] = useState(false); const [exportCredits, setExportCredits] = useState(0); const [exportBalance, setExportBalance] = useState(0); const [exportCreditsLoading, setExportCreditsLoading] = useState(false); const [signInPromptOpen, setSignInPromptOpen] = useState(false); const [signInBusy, setSignInBusy] = useState(false); const [resumeExportConfirmOpen, setResumeExportConfirmOpen] = useState(false); const [exportFormat, setExportFormat] = useState(isBackgroundEditor ? 'mp4' : 'webm'); const [exportResolution, setExportResolution] = useState(CLOUD_EXPORT_RESOLUTION); const [exportSpeed, setExportSpeed] = useState('standard'); const [refineOpen, setRefineOpen] = useState(false); const [exportBusy, setExportBusy] = useState(false); const [exportProgress, setExportProgress] = useState('Preparing export…'); const [exportError, setExportError] = useState(''); const [exportComplete, setExportComplete] = useState(false); const [exportProgressDismissed, setExportProgressDismissed] = useState(false); const [expressUpsell, setExpressUpsell] = useState(null); const [expressConfirmOpen, setExpressConfirmOpen] = useState(false); const [expressCredits, setExpressCredits] = useState(0);
+  const [mode, setMode] = useState(() => draftIsSameEditor ? (draft.mode || defaultMode) : defaultMode); const [previewBackground, setPreviewBackground] = useState(() => draftIsSameEditor ? (draft.previewBackground || (isBackgroundEditor ? 'white' : 'checker')) : (isBackgroundEditor ? 'white' : 'checker')); const [view, setView] = useState('removed'); const [backgroundPreviewReady, setBackgroundPreviewReady] = useState(!isBackgroundEditor); const [backgroundPreviewProgress, setBackgroundPreviewProgress] = useState(0); const [playing, setPlaying] = useState(false); const [currentTime, setCurrentTime] = useState(0); const [duration, setDuration] = useState(0); const [backgroundForegroundFile, setBackgroundForegroundFile] = useState(null); const [backgroundForegroundUploadKey, setBackgroundForegroundUploadKey] = useState(''); const [backgroundPreviewBusy, setBackgroundPreviewBusy] = useState(false); const [comparePosition, setComparePosition] = useState(50); const [bg, setBg] = useState(null); const [bgFile, setBgFile] = useState(null); const [bgType, setBgType] = useState(null); const [bgVersion, setBgVersion] = useState(0); const [solidColor, setSolidColor] = useState(() => draftIsSameEditor ? (draft.solidColor || (isBackgroundEditor ? '#FFFFFF' : '#17201a')) : (isBackgroundEditor ? '#FFFFFF' : '#17201a')); const [fit, setFit] = useState('cover'); const [notice, setNotice] = useState('Green detected automatically'); const [aiNotice, setAiNotice] = useState(''); const [aiConfirmOpen, setAiConfirmOpen] = useState(false); const [aiBusy, setAiBusy] = useState(false); const [aiProgress, setAiProgress] = useState('Preparing AI Enhance…'); const [aiResultUrl, setAiResultUrl] = useState(''); const [aiResultJobId, setAiResultJobId] = useState(''); const [aiForegroundFile, setAiForegroundFile] = useState(null); const [aiPreviewUrl, setAiPreviewUrl] = useState(''); const [exportOpen, setExportOpen] = useState(false); const [upgradeReason, setUpgradeReason] = useState(''); const [exportConfirmOpen, setExportConfirmOpen] = useState(false); const [subscriptionPlansOpen, setSubscriptionPlansOpen] = useState(false); const [exportCredits, setExportCredits] = useState(0); const [exportBalance, setExportBalance] = useState(0); const [exportCreditsLoading, setExportCreditsLoading] = useState(false); const [signInPromptOpen, setSignInPromptOpen] = useState(false); const [signInBusy, setSignInBusy] = useState(false); const [resumeExportConfirmOpen, setResumeExportConfirmOpen] = useState(false); const [exportFormat, setExportFormat] = useState(isBackgroundEditor ? 'mp4' : 'webm'); const [exportResolution, setExportResolution] = useState(CLOUD_EXPORT_RESOLUTION); const [exportSpeed, setExportSpeed] = useState('standard'); const [refineOpen, setRefineOpen] = useState(false); const [exportBusy, setExportBusy] = useState(false); const [exportProgress, setExportProgress] = useState('Preparing export…'); const [exportError, setExportError] = useState(''); const [exportErrorKind, setExportErrorKind] = useState('Export failed'); const [exportComplete, setExportComplete] = useState(false); const [exportProgressDismissed, setExportProgressDismissed] = useState(false); const [expressUpsell, setExpressUpsell] = useState(null); const [expressConfirmOpen, setExpressConfirmOpen] = useState(false); const [expressCredits, setExpressCredits] = useState(0);
   const resultFeedbackReady = duration > 0 && (!isBackgroundEditor || backgroundPreviewReady);
   const showAiResult = Boolean(aiResultUrl) && (!isBackgroundEditor || Boolean(backgroundForegroundUploadKey));
   const waitingForAiBackgroundUpload = isBackgroundEditor && Boolean(aiResultUrl) && !backgroundForegroundUploadKey;
@@ -931,9 +1026,9 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     // when VP9 + Alpha WebM is first converted to a Blob URL for playback.
     setAiPreviewUrl(aiResultUrl);
     setAiDownloadUrl(aiResultUrl);
-    fetch(aiResultUrl, { cache: 'no-store' }).then((response) => {
-      if (!response.ok) throw new Error(`AI result download failed with HTTP ${response.status}.`);
-      return response.blob();
+    fetch(aiResultUrl, { cache: 'no-store' }).then(async (response) => {
+      if (!response.ok) throw new ExportError('AI preview', `the result endpoint returned HTTP ${response.status}`, 'PREVIEW_HTTP_FAILED');
+      return validateExportArtifact(await response.blob(), 'video/webm', 'AI preview');
     }).then((blob) => {
       if (!blob.size) throw new Error('AI result download was empty.');
       if (cancelled) return;
@@ -1054,7 +1149,15 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     return () => cancelAnimationFrame(frameId);
   }, [isBackgroundEditor, backgroundPreviewBusy, bgVersion, aiResultUrl]);
   const seek = (value) => { const video = videoRef.current; const nextTime = Number(value); if (!video || !Number.isFinite(nextTime)) return; video.currentTime = nextTime; const bgVideo = bgMediaRef.current?.tagName === 'VIDEO' ? bgMediaRef.current : null; if (bgVideo) bgVideo.currentTime = bgVideo.duration ? nextTime % bgVideo.duration : nextTime; setCurrentTime(nextTime); renderDecodedFrame(); };
-  const update = (key, value) => setSettings((s) => ({ ...s, [key]: Number(value) }));
+  const update = (key, value) => {
+    const nextValue = Number(value);
+    setSettings((s) => ({ ...s, [key]: nextValue }));
+    if ((key === 'edge' || key === 'spill') && nextValue >= EXTREME_KEY_THRESHOLD) {
+      setNotice(`${key === 'edge' ? 'Edge' : 'Spill Removal'} is extremely high. Lower it below ${EXTREME_KEY_THRESHOLD}% before exporting.`);
+    } else if ((key === 'edge' || key === 'spill') && nextValue >= HIGH_KEY_THRESHOLD) {
+      setNotice(`${key === 'edge' ? 'Edge' : 'Spill Removal'} is high and may over-process subject edges or green spill.`);
+    }
+  };
   const pick = (e) => { const canvas = canvasRef.current, rect = canvas.getBoundingClientRect(); const x = Math.max(0, Math.min(canvas.width - 1, Math.floor((e.clientX - rect.left) * canvas.width / rect.width))); const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((e.clientY - rect.top) * canvas.height / rect.height))); const p = canvas.getContext('2d').getImageData(x, y, 1, 1).data; setTarget({ r: p[0], g: p[1], b: p[2] }); setNotice('Color picked from preview'); };
   const updateComparePosition = (event) => { if (!compareDraggingRef.current) return; const stage = compareStageRef.current; if (!stage) return; const rect = stage.getBoundingClientRect(); const next = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)); comparePositionRef.current = next; setComparePosition(next); };
   const startCompareDrag = (event) => { if (view !== 'compare') return; event.preventDefault(); compareDraggingRef.current = true; event.currentTarget.setPointerCapture?.(event.pointerId); updateComparePosition(event); };
@@ -1072,12 +1175,42 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
     }
   };
   const exportVideo = async ({ confirmed = false, resumeSpeed = null, resumeFormat = null, resumeResolution = null, resumeExpressUpsell = null } = {}) => {
+    lastExportRequestRef.current = { confirmed, resumeSpeed, resumeFormat, resumeResolution, resumeExpressUpsell };
     const requestedSpeed = resumeSpeed || exportSpeed;
     const requestedFormat = resumeFormat || exportFormat;
     const requestedResolution = resumeResolution || exportResolution;
     const video = videoRef.current || aiForegroundVideoRef.current;
     const videoDuration = video?.duration || duration || 0;
     setExportError('');
+    setExportErrorKind('Export failed');
+    if (!video) {
+      const message = 'Load a video before exporting.';
+      setExportError(message);
+      setNotice(message);
+      return;
+    }
+    try {
+      const paidExport = requestedSpeed === 'express' || requestedResolution === '1080p';
+      const preflight = await validateVideoExportPreflight(video, settings, { enforceLimits: !paidExport });
+      if (!preflight.ok) {
+        setExportOpen(false);
+        setNotice(preflight.message);
+        if (preflight.upgradeRequired) {
+          setUpgradeReason(preflight.message);
+          setSubscriptionPlansOpen(true);
+        } else {
+          setExportError(preflight.message);
+        }
+        return;
+      }
+      if (preflight.warning) setNotice(preflight.warning);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not validate the video before export.';
+      setExportOpen(false);
+      setExportError(message);
+      setNotice(message);
+      return;
+    }
     const acquireExportLock = () => {
       if (exportLockRef.current) { setNotice('Another export is already running. Please wait for it to finish.'); return false; }
       exportLockRef.current = true;
@@ -1160,15 +1293,24 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
       } finally { releaseExportLock(); }
       return;
     }
-    if (effectiveFormat === 'webm' && requestedSpeed !== 'express' && videoDuration > 30.01) {
+    if (effectiveFormat === 'webm' && requestedSpeed !== 'express' && videoDuration > 60.01) {
+      const message = `Standard exports support videos up to 60 seconds. This video is ${formatTime(videoDuration)} long. Choose Express Export for videos up to 60 seconds.`;
       setExportOpen(false);
-      setNotice(`Free Transparent WebM export supports videos up to 30 seconds. This video is ${formatTime(videoDuration)} long. Choose Express Export for videos up to 60 seconds.`);
+      setExportError(message);
+      setNotice(message);
+      return;
+    }
+    if (effectiveFormat === 'webm' && requestedSpeed !== 'express' && requestedResolution === '720p' && videoDuration > 30.01) {
+      const message = `Free Transparent WebM export supports videos up to 30 seconds. This video is ${formatTime(videoDuration)} long. Choose Express Export for videos up to 60 seconds.`;
+      setExportOpen(false);
+      setExportError(message);
+      setNotice(message);
       return;
     }
     if (effectiveFormat !== 'webm') return setNotice('Choose a supported export format.');
     if (requestedSpeed === 'express' && !await requireSignInForServerExport()) return;
     if (requestedSpeed === 'express') {
-      if (!video || !Number.isFinite(videoDuration) || videoDuration <= 0 || videoDuration > 60.01) return setNotice('Express Export is limited to 60 seconds.');
+      if (!video || !Number.isFinite(videoDuration) || videoDuration <= 0) return setNotice('Could not read the video duration for Express Export.');
       const required = getExpressExportCredits(videoDuration);
       if (!confirmed) {
         setExpressCredits(required);
@@ -1239,6 +1381,7 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
         const detail = error instanceof Error ? error.message : (error?.message || String(error || 'Unknown export error'));
         const message = `Transparent WebM export failed. ${detail}`;
         setExportBusy(false);
+        setExportErrorKind(getExportFailureLabel(error, 'Transparent WebM export failed'));
         setExportError(message);
         setNotice(message);
       } finally {
@@ -1291,10 +1434,11 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
   const downloadAiPreview = async () => {
     if (!aiResultUrl || aiDownloadBusy) return;
     if (aiPreviewBackground === 'checker') {
-      const link = document.createElement('a');
-      link.href = aiDownloadUrl || aiResultUrl;
-      link.download = `${formatExportName(file.name, 'ai-enhanced-transparent')}.webm`;
-      link.click();
+      try {
+        await downloadExportArtifact(aiDownloadUrl || aiResultUrl, `${formatExportName(file.name, 'ai-enhanced-transparent')}.webm`, 'video/webm', 'AI result download');
+      } catch (error) {
+        setAiNotice(error instanceof Error ? error.message : 'AI result download failed.');
+      }
       return;
     }
     const video = videoRef.current;
@@ -1385,20 +1529,20 @@ function Editor({ file, onReset, onReplaceFile, editorMode = 'remover' }) {
       </section>
       <aside className="inspector">
         {!isBackgroundEditor && <div className="control-section"><div className="section-title"><div><span className="eyebrow">KEY COLOR</span><h3>Green Screen Controls</h3></div><button className="auto-button" onClick={() => { setTarget({ r: 34, g: 197, b: 94 }); setNotice('Green detected automatically'); }}>Auto Detect</button></div><p className="helper">Pick the green area that should be removed.</p><button className="color-picker" onClick={() => setNotice('Click the green area in the preview')}><span style={{ background: `rgb(${target.r}, ${target.g}, ${target.b})` }} /> Pick Green <b>↗</b></button></div>}
-        {isBackgroundEditor ? <details className="control-section refine-subject" open={refineOpen} onToggle={(event) => setRefineOpen(event.currentTarget.open)}><summary><span><span className="eyebrow">OPTIONAL</span><strong>Refine Subject</strong></span><span>⌄</span></summary><div className="refine-body"><div className="section-title"><div><span className="eyebrow">KEY COLOR</span><h3>Green Screen Controls</h3></div><button className="auto-button" type="button" onClick={() => { setTarget({ r: 34, g: 197, b: 94 }); setNotice('Green detected automatically'); }}>Auto Detect</button></div><p className="helper">Pick the green area that should be removed.</p><button className="color-picker" type="button" onClick={() => setNotice('Click the green area in the preview')}><span style={{ background: `rgb(${target.r}, ${target.g}, ${target.b})` }} /> Pick Green <b>↗</b></button><div className="control-section sliders">{[['strength','Strength','Remove more or less of the selected color.'],['edge','Edge','Soften or tighten the subject edge.'],['spill','Spill Removal','Removes unwanted green tint around the subject.']].map(([key,label,help]) => <label key={key}><span><b>{label}</b><output>{settings[key]}%</output></span><input type="range" min="0" max="100" value={settings[key]} onChange={(e) => update(key, e.target.value)} /><small>{help}</small></label>)}</div></div></details> : <div className="control-section sliders">{[['strength','Strength','Remove more or less of the selected color.'],['edge','Edge','Soften or tighten the subject edge.'],['spill','Spill Removal','Removes unwanted green tint around the subject.']].map(([key,label,help]) => <label key={key}><span><b>{label}</b><output>{settings[key]}%</output></span><input type="range" min="0" max="100" value={settings[key]} onChange={(e) => update(key, e.target.value)} /><small>{help}</small></label>)}</div>}
+        {isBackgroundEditor ? <details className="control-section refine-subject" open={refineOpen} onToggle={(event) => setRefineOpen(event.currentTarget.open)}><summary><span><span className="eyebrow">OPTIONAL</span><strong>Refine Subject</strong></span><span>⌄</span></summary><div className="refine-body"><div className="section-title"><div><span className="eyebrow">KEY COLOR</span><h3>Green Screen Controls</h3></div><button className="auto-button" type="button" onClick={() => { setTarget({ r: 34, g: 197, b: 94 }); setNotice('Green detected automatically'); }}>Auto Detect</button></div><p className="helper">Pick the green area that should be removed.</p><button className="color-picker" type="button" onClick={() => setNotice('Click the green area in the preview')}><span style={{ background: `rgb(${target.r}, ${target.g}, ${target.b})` }} /> Pick Green <b>↗</b></button><div className="control-section sliders">{[['strength','Strength','80% is the recommended starting point; the extended range provides extra keying headroom.'],['edge','Edge','Soften or tighten the subject edge.'],['spill','Spill Removal','Removes unwanted green tint around the subject.']].map(([key,label,help]) => <label key={key}><span><b>{label}</b><output>{settings[key]}%</output></span><input type="range" min="0" max="100" value={settings[key]} onChange={(e) => update(key, e.target.value)} /><small>{help}</small></label>)}</div></div></details> : <div className="control-section sliders">{[['strength','Strength','80% is the recommended starting point; the extended range provides extra keying headroom.'],['edge','Edge','Soften or tighten the subject edge.'],['spill','Spill Removal','Removes unwanted green tint around the subject.']].map(([key,label,help]) => <label key={key}><span><b>{label}</b><output>{settings[key]}%</output></span><input type="range" min="0" max="100" value={settings[key]} onChange={(e) => update(key, e.target.value)} /><small>{help}</small></label>)}</div>}
         {isBackgroundEditor ? <div className="control-section background-chooser"><div className="section-title"><div><span className="eyebrow">BACKGROUND</span><h3>Choose Background</h3></div></div><input ref={bgInput} type="file" hidden accept={mode === 'image' ? 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp' : 'video/mp4,video/webm,.mp4,.webm'} onChange={uploadBg} /><div className="mode-grid background-mode-grid"><button className={mode === 'solid' ? 'selected' : ''} type="button" onClick={() => chooseBackground('solid')}><span>●</span>Solid Color</button><button className={mode === 'image' ? 'selected' : ''} type="button" onClick={() => chooseBackground('image')}><span>▧</span>{bgType === 'image' && bgFile ? bgFile.name : 'Upload Image'}</button><button className={mode === 'video' ? 'selected' : ''} type="button" onClick={() => chooseBackground('video')}><span>▣</span>{bgType === 'video' && bgFile ? bgFile.name : 'Upload Video'}</button></div>{(mode === 'solid' || !bgFile) && <div className="background-options"><label>Color <input type="color" value={solidColor} onChange={(e)=>{ setSolidColor(e.target.value); setPreviewBackground(e.target.value); }} /></label><div className="swatches">{['#FFFFFF','#000000','#22C55E','#2563EB'].map(c=><button type="button" key={c} aria-label={`Use ${c}`} style={{background:c}} onClick={()=>{ setMode('solid'); setSolidColor(c); setPreviewBackground(c); }} />)}</div></div>}{bgFile && mode !== 'solid' && <p className="helper">{bgType === 'video' ? 'Muted background video. It loops or trims to match the subject.' : 'Image uses Cover to fill the preview without stretching.'}</p>}</div> : <div className="control-section preview-background-options"><div className="section-title"><div><span className="eyebrow">PREVIEW</span><h3>Transparent Preview</h3></div></div><p className="helper">Preview the removed subject on a simple background. Export remains transparent.</p><div className="preview-choice-grid">{[['checker','Transparent'],['#000000','Black'],['#FFFFFF','White']].map(([value,label]) => <button type="button" key={value} className={previewBackground === value ? 'selected' : ''} onClick={() => setPreviewBackground(value)}><span style={{ background: value === 'checker' ? undefined : value }} />{label}</button>)}</div></div>}
-         <div className="ai-callout"><div className="ai-callout-head"><b>AI Green Screen Cleanup</b><span className="ai-mark">AI</span></div><p>Fix hair edges, green spill, and motion blur with AI.</p><button className="ai-action" disabled={aiBusy} onClick={() => { if (!localStorage.getItem('removegreen_token')) { setAiNotice('You are not signed in. Redirecting to Google Sign-In…'); window.setTimeout(() => window.location.assign('/account?signin=1#signin'), 700); return; } if (!duration || duration > 60.01) { setAiNotice('AI Green Screen Cleanup supports videos up to 60 seconds.'); return; } const credits = Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS; setAiNotice(`AI review ready · ${formatTime(duration)} · ${credits} Credits`); fetch('/api/credits', { headers: { Authorization: `Bearer ${localStorage.getItem('removegreen_token')}` } }).then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || 'Could not read your Credits balance.'); const available = Number(body.data?.available || 0); if (available < credits) { setSubscriptionPlansOpen(true); return; } setAiConfirmOpen(true); }).catch((error) => setAiNotice(error instanceof Error ? error.message : 'Could not read your Credits balance.')); }}>Enhance with AI <span>→</span></button>{aiNotice && <p className="ai-feedback" role="status">{aiNotice}</p>}{aiConfirmOpen && <div className="ai-confirm-inline" role="dialog" aria-labelledby="ai-confirm-inline-title"><b id="ai-confirm-inline-title">Start AI Enhance?</b><p>Uses the original uploaded video from R2. Manual Chroma Key settings are not applied. {Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS} Credits.</p><div><button className="primary-button" type="button" disabled={aiBusy} onClick={confirmAiEnhance}>Confirm and process</button><button className="dialog-close cancel-button" type="button" disabled={aiBusy} onClick={() => setAiConfirmOpen(false)}>Cancel</button></div></div>}{aiResultUrl && <button className="primary-button ai-download-result" type="button" disabled={aiDownloadBusy} onClick={downloadAiPreview}>{aiDownloadBusy ? 'Preparing preview…' : aiPreviewBackground === 'checker' ? 'Download Transparent WebM' : 'Download Preview MP4'} <span>↓</span></button>}<small>13 Credits per 5 seconds · Up to 60s · Choose a preview background before downloading.</small></div>
+         <div className="ai-callout"><div className="ai-callout-head"><b>AI Green Screen Cleanup</b><span className="ai-mark">AI</span></div><p>Fix hair edges, green spill, and motion blur with AI.</p><button className="ai-action" disabled={aiBusy} onClick={() => {      if (!localStorage.getItem('removegreen_token')) { setAiNotice('You are not signed in. Redirecting to Google Sign-In…'); window.setTimeout(() => window.location.assign('/account?signin=1#signin'), 700); return; } if (!duration || duration <= 0) { setAiNotice('Could not read the video duration for AI Enhance.'); return; } const credits = Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS; setAiNotice(`AI review ready · ${formatTime(duration)} · ${credits} Credits`); fetch('/api/credits', { headers: { Authorization: `Bearer ${localStorage.getItem('removegreen_token')}` } }).then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || 'Could not read your Credits balance.'); const available = Number(body.data?.available || 0); if (available < credits) { setSubscriptionPlansOpen(true); return; } setAiConfirmOpen(true); }).catch((error) => setAiNotice(error instanceof Error ? error.message : 'Could not read your Credits balance.')); }}>Enhance with AI <span>→</span></button>{aiNotice && <p className="ai-feedback" role="status">{aiNotice}</p>}{aiConfirmOpen && <div className="ai-confirm-inline" role="dialog" aria-labelledby="ai-confirm-inline-title"><b id="ai-confirm-inline-title">Start AI Enhance?</b><p>Uses the original uploaded video from R2. Manual Chroma Key settings are not applied. {Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS} Credits.</p><div><button className="primary-button" type="button" disabled={aiBusy} onClick={confirmAiEnhance}>Confirm and process</button><button className="dialog-close cancel-button" type="button" disabled={aiBusy} onClick={() => setAiConfirmOpen(false)}>Cancel</button></div></div>}{aiResultUrl && <button className="primary-button ai-download-result" type="button" disabled={aiDownloadBusy} onClick={downloadAiPreview}>{aiDownloadBusy ? 'Preparing preview…' : aiPreviewBackground === 'checker' ? 'Download Transparent WebM' : 'Download Preview MP4'} <span>↓</span></button>}<small>13 Credits per 5 seconds · No fixed duration limit · Choose a preview background before downloading.</small></div>
       </aside>
       </div>
       <div className="export-bar"><div><span className="eyebrow">EXPORT</span><strong>{isBackgroundEditor ? 'MP4 with new background' : 'Transparent video'}</strong><span className="muted">{isBackgroundEditor ? `H.264 MP4 · Cloud ${exportResolution} · up to 30 seconds` : `Transparent WebM · Cloud ${exportResolution} · up to 30 seconds · No watermark`}</span>{!isBackgroundEditor && duration > 30.01 && <span className="export-limit-warning" role="status">This video is {formatTime(duration)} long. Free Transparent WebM exports support up to 30 seconds. Use Express Export for up to 60 seconds.</span>}</div><button className="primary-button export" type="button" onClick={() => setExportOpen(true)}>{isBackgroundEditor ? 'Export Video (MP4)' : 'Export Transparent Video'} <span>→</span></button></div>
       {resultFeedbackReady && <Suspense fallback={null}><ResultFeedback toolName={isBackgroundEditor ? 'background-replacement' : 'chroma-key'} jobId={aiResultJobId || null} pageUrl={typeof window !== 'undefined' ? window.location.href : ''} /></Suspense>}
-    {exportOpen && <div className="export-dialog-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setExportOpen(false); }}><section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-dialog-title"><div className="export-dialog-head"><div><span className="eyebrow">EXPORT VIDEO</span><h3 id="export-dialog-title">Cloud export</h3></div><button className="dialog-close" aria-label="Close export dialog" onClick={() => setExportOpen(false)}>×</button></div><p className="export-dialog-copy">{mode === 'transparent' ? (exportSpeed === 'express' ? `Sign in with Google to export a ${exportResolution} Express transparent WebM.` : `Free ${exportResolution} transparent WebM export — no Google sign-in required.`) : `Sign in with Google to export a ${exportResolution} H.264 MP4.`}</p><div className="format-list">{(isBackgroundEditor ? [['mp4','720p · MP4','Background video · HD · H.264','720p'],['mp4','1080p · MP4','Background video · Full HD · H.264','1080p']] : [['webm','720p · Transparent WebM','Transparent video with alpha · HD','720p'],['webm','1080p · Transparent WebM','Transparent video with alpha · Full HD','1080p']]).map(([id,label,description,resolution]) => <label className={`format-option ${exportFormat === id && exportResolution === resolution ? 'selected' : ''}`} key={`${id}-${resolution}`}><input type="radio" name="export-format" value={`${id}-${resolution}`} checked={exportFormat === id && exportResolution === resolution} onChange={() => { setExportFormat(id); setExportResolution(resolution); }} /><span><b>{label}</b><small>{description}</small>{resolution === '1080p' ? <em className="format-cost" style={{ display: 'block', marginTop: '8px', color: '#22c55e', fontSize: '12px', fontStyle: 'normal', fontWeight: 800 }}>{get1080pExportCredits(duration)} Credits · 2 Credits / 5 seconds</em> : <em className="format-cost" style={{ display: 'block', marginTop: '8px', color: '#22c55e', fontSize: '12px', fontStyle: 'normal', fontWeight: 800 }}>No Credits · Cloud 720p</em>}</span></label>)}</div>{!isBackgroundEditor && <div className="export-speed-choice"><span className="eyebrow">DELIVERY SPEED</span><label className={exportSpeed === 'standard' ? 'selected' : ''}><input type="radio" name="export-speed" checked={exportSpeed === 'standard'} onChange={() => setExportSpeed('standard')} /><span><b>Standard Export</b><small>Existing free transparent WebM pipeline</small></span></label><label className={exportSpeed === 'express' ? 'selected' : ''}><input type="radio" name="export-speed" checked={exportSpeed === 'express'} onChange={() => setExportSpeed('express')} /><span><b>Express Export</b><small>VEED Fast · refined edges · person mode · 5 Credits / 5 sec</small></span></label></div>}<div className="export-dialog-foot"><span className="export-limit">{exportSpeed === 'express' ? `VEED Fast · ${exportResolution} · 5 Credits / 5 seconds` : `Cloud encoder · ${exportResolution} · ${exportFormat === 'mp4' ? 'H.264 MP4' : 'VP9 transparent WebM'}`}</span><button className="primary-button" type="button" onClick={() => { setNotice(`Preparing ${exportSpeed === 'express' ? 'Express' : 'cloud'} ${exportResolution} export…`); void exportVideo({}); }}>{exportSpeed === 'express' ? 'Continue with Express' : `Export ${exportFormat.toUpperCase()}`} <span>→</span></button></div></section></div>}
+    {exportOpen && <div className="export-dialog-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setExportOpen(false); }}><section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-dialog-title"><div className="export-dialog-head"><div><span className="eyebrow">EXPORT VIDEO</span><h3 id="export-dialog-title">Cloud export</h3></div><button className="dialog-close" aria-label="Close export dialog" onClick={() => setExportOpen(false)}>×</button></div><p className="export-dialog-copy">{mode === 'transparent' ? (exportSpeed === 'express' ? `Sign in with Google to export a ${exportResolution} Express transparent WebM.` : `Free ${exportResolution} transparent WebM export — no Google sign-in required.`) : `Sign in with Google to export a ${exportResolution} H.264 MP4.`}</p><div className="format-list">{(isBackgroundEditor ? [['mp4','720p · Standard Export','Background video · HD · H.264','720p','standard'],['mp4','1080p · Standard Export','Background video · Full HD · H.264','1080p','standard']] : [['webm','720p · Standard Export','Transparent WebM with alpha · Free tier','720p','standard'],['webm','1080p · Standard Export','Transparent WebM with alpha · Paid quality tier','1080p','standard'],['webm','Express Export','Fast paid route · no upload resolution limit','720p','express']]).map(([id,label,description,resolution,speed]) => <label className={`format-option ${exportFormat === id && exportResolution === resolution && exportSpeed === speed ? 'selected' : ''}`} key={`${id}-${speed}-${resolution}`}><input type="radio" name="export-format" value={`${id}-${speed}-${resolution}`} checked={exportFormat === id && exportResolution === resolution && exportSpeed === speed} onChange={() => { setExportFormat(id); setExportResolution(resolution); setExportSpeed(speed); }} /><span><b>{label}</b><small>{description}</small>{speed === 'express' ? <em className="format-cost" style={{ display: 'block', marginTop: '8px', color: '#22c55e', fontSize: '12px', fontStyle: 'normal', fontWeight: 800 }}>5 Credits / 5 seconds · No input resolution limit</em> : resolution === '1080p' ? <em className="format-cost" style={{ display: 'block', marginTop: '8px', color: '#22c55e', fontSize: '12px', fontStyle: 'normal', fontWeight: 800 }}>{get1080pExportCredits(duration)} Credits · 2 Credits / 5 seconds</em> : <em className="format-cost" style={{ display: 'block', marginTop: '8px', color: '#22c55e', fontSize: '12px', fontStyle: 'normal', fontWeight: 800 }}>No Credits · Cloud 720p</em>}</span></label>)}</div><div className="export-dialog-foot"><span className="export-limit">{exportSpeed === 'express' ? `VEED Fast · ${exportResolution} · 5 Credits / 5 seconds` : `Cloud encoder · ${exportResolution} · ${exportFormat === 'mp4' ? 'H.264 MP4' : 'VP9 transparent WebM'}`}</span><button className="primary-button" type="button" onClick={() => { setNotice(`Preparing ${exportSpeed === 'express' ? 'Express' : 'cloud'} ${exportResolution} export…`); void exportVideo({}); }}>{exportSpeed === 'express' ? 'Continue with Express' : `Export ${exportFormat.toUpperCase()}`} <span>→</span></button></div></section></div>}
     {expressConfirmOpen && <div className="export-progress-backdrop express-confirm-backdrop" role="presentation"><section className="export-progress-dialog" role="dialog" aria-modal="true" aria-labelledby="express-export-title"><span className="eyebrow">EXPRESS EXPORT</span><h3 id="express-export-title">Need it sooner?</h3><p>{formatTime(expressUpsell?.durationSeconds || duration)} video · {expressUpsell?.resolution || exportResolution} · VEED Fast with refined foreground edges and person detection.</p><p><strong>{expressCredits} Credits</strong> will be reserved at 5 Credits per 5-second block. Available balance: <strong>{exportBalance} Credits</strong>.</p>{exportBalance < expressCredits ? <><p>You need more Credits before starting Express Export.</p><div className="credit-shortage-actions"><a className="primary-button" href="/account#credits">Buy Credits</a><button className="dialog-close cancel-button" type="button" onClick={() => setExpressConfirmOpen(false)}>Cancel</button></div></> : <div className="export-signin-action"><button className="primary-button" type="button" onClick={() => exportVideo({ confirmed: true })}>Confirm Express Export</button><button className="dialog-close cancel-button" type="button" onClick={() => setExpressConfirmOpen(false)}>Cancel</button></div>}</section></div>}
     {exportConfirmOpen && <div className="export-progress-backdrop" role="presentation"><section className="export-progress-dialog" role="dialog" aria-modal="true" aria-labelledby="paid-export-title"><span className="eyebrow">{exportFormat === 'mp4' ? '1080P BACKGROUND MP4' : '1080P TRANSPARENT WEBM'}</span><h3 id="paid-export-title">Confirm export cost</h3><p>{formatTime(duration)} video · 1920×1080 · {exportFormat === 'mp4' ? 'H.264 MP4 with your selected background.' : 'VP9 WebM with real alpha.'}</p><p><strong>{exportCredits} Credits</strong> will be reserved. Available balance: <strong>{exportBalance} Credits</strong>.</p>{exportBalance < exportCredits ? <><p>You need more Credits before starting this export.</p><div className="credit-shortage-actions"><a className="primary-button" href="/account#credits">Buy Credits</a><button className="dialog-close cancel-button" type="button" onClick={() => setExportConfirmOpen(false)}>Cancel</button></div></> : <div className="export-signin-action"><button className="primary-button" type="button" disabled={exportCreditsLoading} onClick={() => { setExportConfirmOpen(false); exportVideo({ confirmed: true }); }}>Confirm and export</button><button className="dialog-close cancel-button" type="button" onClick={() => setExportConfirmOpen(false)}>Cancel</button></div>}</section></div>}
-    {subscriptionPlansOpen && <div className="export-progress-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setSubscriptionPlansOpen(false); }}><SubscriptionPlanCards requiredCredits={exportCredits || Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS} onClose={() => setSubscriptionPlansOpen(false)} /></div>}
+    {subscriptionPlansOpen && <div className="export-progress-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setSubscriptionPlansOpen(false); }}><SubscriptionPlanCards requiredCredits={exportCredits || Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS} upgradeReason={upgradeReason} onClose={() => { setSubscriptionPlansOpen(false); setUpgradeReason(''); }} /></div>}
     {resumeExportConfirmOpen && <div className="export-progress-backdrop" role="presentation"><section className="export-progress-dialog" role="dialog" aria-modal="true" aria-labelledby="resume-export-title"><span className="eyebrow">EXPORT READY</span><h3 id="resume-export-title">Continue your export?</h3><p>Your video and export settings were restored after signing in. Would you like to continue the export now?</p><div className="export-signin-action"><button className="primary-button" type="button" onClick={() => { setResumeExportConfirmOpen(false); setNotice('Checking Credits and resuming your export…'); window.setTimeout(() => exportVideo(), 0); }}>Continue export <span>→</span></button><button className="dialog-close cancel-button" type="button" onClick={() => { setResumeExportConfirmOpen(false); clearPendingExportIntent(); setNotice('Export paused.'); }}>Not now</button></div></section></div>}
     {signInPromptOpen && <div className="export-progress-backdrop" role="presentation"><section className={`export-progress-dialog ${signInBusy ? 'sign-in-waiting' : ''}`} role="dialog" aria-modal="true" aria-labelledby="export-signin-title">{signInBusy && <><span className="export-spinner" aria-hidden="true" /><span className="eyebrow">SIGNING IN</span></>}<h3 id="export-signin-title">Your video is ready to export.</h3><p>{signInBusy ? 'Waiting for Google Sign-In to finish…' : <>Sign in with Google to start the {exportFormat === 'webm' ? 'transparent WebM' : exportFormat === 'png' ? 'PNG Sequence' : 'MP4'} export. Your video and current settings will stay here.</>}</p><div className="export-signin-action"><GoogleLoginButton onLoadingChange={setSignInBusy} onSignedIn={() => { clearPendingExportIntent(); setSignInBusy(false); setSignInPromptOpen(false); setNotice('Signed in. Please confirm whether to continue your export.'); setResumeExportConfirmOpen(true); }} /><button className="dialog-close cancel-button" type="button" onClick={() => { setSignInBusy(false); setSignInPromptOpen(false); setNotice('Export canceled.'); }}>Not now</button></div></section></div>}
-    {(exportBusy || exportError || exportComplete) && !exportProgressDismissed && <div className="export-progress-backdrop" role="status" aria-live="polite" aria-label={exportError ? 'Export failed' : exportComplete ? 'Export complete' : 'Export in progress'}><section className={`export-progress-dialog ${expressUpsell && !expressActiveRef.current ? 'has-express-upsell' : ''} ${exportError ? 'export-progress-error' : exportComplete ? 'export-progress-complete' : ''}`}>{exportError ? <><span className="eyebrow">EXPORT FAILED</span><h3>We could not download your video</h3><p>{exportError}</p><button className="primary-button" type="button" onClick={() => setExportError('')}>Close</button></> : exportComplete ? <><span className="export-success-mark" aria-hidden="true">✓</span><span className="eyebrow">EXPORT COMPLETE</span><h3>Your video has been downloaded</h3><p>The download has started. You can return to the editor and export another version.</p><button className="primary-button" type="button" onClick={() => { setExportComplete(false); setNotice('Ready for another export.'); }}>Back to editor</button></> : <><span className="export-spinner" aria-hidden="true" /><span className="eyebrow">EXPORT IN PROGRESS</span><h3>Your video is being prepared</h3><p>{exportProgress}</p><small>This may take a few minutes. Please keep this tab open.</small>{expressUpsell && !expressActiveRef.current && <div className="express-upsell"><div className="express-upsell-head"><span className="express-upsell-mark" aria-hidden="true">↗</span><div><span className="express-upsell-kicker">EXPRESS DELIVERY</span><strong>Need it sooner?</strong></div></div><p>Keep your free export running, or switch to VEED Fast with refined foreground edges and person detection.</p><div className="express-upsell-meta"><span>720p / 1080p</span><span>5 Credits / 5 sec</span></div><button className="secondary-button express-upsell-button" type="button" onClick={async () => { const required = getExpressExportCredits(expressUpsell.durationSeconds); savePendingExportIntent({ editorMode: activeEditorMode, exportSpeed: 'express', exportFormat: 'webm', exportResolution: expressUpsell.resolution || exportResolution, expressUpsell: { inputKey: expressUpsell.inputKey, freeExportId: expressUpsell.freeExportId, durationSeconds: expressUpsell.durationSeconds, resolution: expressUpsell.resolution }, resumeAfterCredits: true }); setExpressCredits(required); setExportSpeed('express'); const token = await getAuthenticatedExportToken(); if (!token) { setExpressConfirmOpen(false); setSignInPromptOpen(true); setNotice('Sign in with Google before checking Credits or starting Express Export.'); return; } try { const response = await fetch('/api/credits', { headers: { Authorization: `Bearer ${token}` }, credentials: 'include', cache: 'no-store' }); const body = await response.json(); if (response.status === 401) { localStorage.removeItem('removegreen_token'); setExpressConfirmOpen(false); setSignInPromptOpen(true); setNotice('Your Google session expired. Sign in again to check Credits.'); return; } if (!response.ok) throw new Error(body.error?.message || 'Could not read your Credits balance.'); setExportBalance(Number(body.data?.available || 0)); window.setTimeout(() => exportVideo({ confirmed: true, resumeSpeed: 'express', resumeFormat: 'webm', resumeResolution: expressUpsell.resolution || exportResolution }), 0); } catch (error) { setExportError(error instanceof Error ? error.message : 'Could not read your Credits balance.'); } }}><span className="express-cta-bolt" aria-hidden="true">⚡</span> Rush <span aria-hidden="true">→</span></button></div>}<button className="dialog-close export-exit-button" type="button" onClick={() => { setExportProgressDismissed(true); setNotice('Export continues in the background.'); }}>Exit</button></>}</section></div>}
+    {(exportBusy || exportError || exportComplete) && !exportProgressDismissed && <div className="export-progress-backdrop" role="status" aria-live="polite" aria-label={exportError ? 'Export failed' : exportComplete ? 'Export complete' : 'Export in progress'}><section className={`export-progress-dialog ${expressUpsell && !expressActiveRef.current ? 'has-express-upsell' : ''} ${exportError ? 'export-progress-error' : exportComplete ? 'export-progress-complete' : ''}`}>{exportError ? <><span className="eyebrow">{exportErrorKind}</span><h3>We could not complete this export</h3><p>{exportError}</p><div className="export-error-actions"><button className="primary-button" type="button" onClick={() => { const retry = lastExportRequestRef.current || {}; setExportError(''); void exportVideo(retry); }}>Retry</button><button className="dialog-close cancel-button" type="button" onClick={() => setExportError('')}>Close</button></div></> : exportComplete ? <><span className="export-success-mark" aria-hidden="true">✓</span><span className="eyebrow">EXPORT COMPLETE</span><h3>Your video has been downloaded</h3><p>The download has started. You can return to the editor and export another version.</p><button className="primary-button" type="button" onClick={() => { setExportComplete(false); setNotice('Ready for another export.'); }}>Back to editor</button></> : <><span className="export-spinner" aria-hidden="true" /><span className="eyebrow">EXPORT IN PROGRESS</span><h3>Your video is being prepared</h3><p>{exportProgress}</p><small>This may take a few minutes. Please keep this tab open.</small>{expressUpsell && !expressActiveRef.current && <div className="express-upsell"><div className="express-upsell-head"><span className="express-upsell-mark" aria-hidden="true">↗</span><div><span className="express-upsell-kicker">EXPRESS DELIVERY</span><strong>Need it sooner?</strong></div></div><p>Keep your free export running, or switch to VEED Fast with refined foreground edges and person detection.</p><div className="express-upsell-meta"><span>720p / 1080p</span><span>5 Credits / 5 sec</span></div><button className="secondary-button express-upsell-button" type="button" onClick={async () => { const required = getExpressExportCredits(expressUpsell.durationSeconds); savePendingExportIntent({ editorMode: activeEditorMode, exportSpeed: 'express', exportFormat: 'webm', exportResolution: expressUpsell.resolution || exportResolution, expressUpsell: { inputKey: expressUpsell.inputKey, freeExportId: expressUpsell.freeExportId, durationSeconds: expressUpsell.durationSeconds, resolution: expressUpsell.resolution }, resumeAfterCredits: true }); setExpressCredits(required); setExportSpeed('express'); const token = await getAuthenticatedExportToken(); if (!token) { setExpressConfirmOpen(false); setSignInPromptOpen(true); setNotice('Sign in with Google before checking Credits or starting Express Export.'); return; } try { const response = await fetch('/api/credits', { headers: { Authorization: `Bearer ${token}` }, credentials: 'include', cache: 'no-store' }); const body = await response.json(); if (response.status === 401) { localStorage.removeItem('removegreen_token'); setExpressConfirmOpen(false); setSignInPromptOpen(true); setNotice('Your Google session expired. Sign in again to check Credits.'); return; } if (!response.ok) throw new Error(body.error?.message || 'Could not read your Credits balance.'); setExportBalance(Number(body.data?.available || 0)); window.setTimeout(() => exportVideo({ confirmed: true, resumeSpeed: 'express', resumeFormat: 'webm', resumeResolution: expressUpsell.resolution || exportResolution }), 0); } catch (error) { setExportError(error instanceof Error ? error.message : 'Could not read your Credits balance.'); } }}><span className="express-cta-bolt" aria-hidden="true">⚡</span> Rush <span aria-hidden="true">→</span></button></div>}<button className="dialog-close export-exit-button" type="button" onClick={() => { setExportProgressDismissed(true); setNotice('Export continues in the background.'); }}>Exit</button></>}</section></div>}
     {false && <div className="export-progress-backdrop" role="presentation"><section className="export-progress-dialog" role="dialog" aria-modal="true" aria-labelledby="ai-confirm-title"><span className="eyebrow">AI GREEN SCREEN CLEANUP</span><h3 id="ai-confirm-title">Refine fine edges with AI?</h3><p>AI re-processes the original uploaded video from R2 at its source quality. Browser Chroma Key settings are not applied to this AI pass. {formatTime(duration)} video · {Math.ceil(duration / 5) * AI_ENHANCE_CREDITS_PER_5_SECONDS} Credits.</p><div className="export-signin-action"><button className="primary-button" type="button" disabled={aiBusy} onClick={confirmAiEnhance}>Confirm and process</button><button className="dialog-close cancel-button" type="button" disabled={aiBusy} onClick={() => setAiConfirmOpen(false)}>Cancel</button></div></section></div>}
     {aiBusy && <div className="export-progress-backdrop" role="status" aria-live="polite"><section className="export-progress-dialog"><span className="export-spinner" aria-hidden="true" /><span className="eyebrow">AI ENHANCE IN PROGRESS</span><h3>Refining your video</h3><p>{aiProgress}</p><small>Please keep this tab open. Credits are reserved until the result succeeds or the job fails.</small></section></div>}
   </main>;
@@ -1425,7 +1569,7 @@ const FAQS = [
   ['What video formats can I use?', 'You can upload MP4, MOV, and WebM videos up to 500MB. Remove Green Screen supports a video-first workflow at launch; JPG, PNG, and GIF are not supported as green-screen input.'],
   ['Does RemoveGreen upload my video?', 'Standard Chroma Key and ordinary previews remove green backgrounds in your browser and normally do not upload the video. AI Green Screen Cleanup is different: when you choose it, the video is uploaded for temporary processing.'],
   ['Can I export a transparent video for free?', 'Yes. Free users can export a transparent WebM up to 720p and 30 seconds with no watermark.'],
-  ['What does AI Green Screen Cleanup cost?', 'AI Enhance shows the exact video duration and Credits cost before confirmation. It supports videos up to 60 seconds and does not run automatically.'],
+  ['What does AI Green Screen Cleanup cost?', 'AI Enhance shows the exact video duration and Credits cost before confirmation. It has no fixed duration limit and does not run automatically.'],
 ];
 function Meta({ path }) { const meta = PAGE_META[path] || PAGE_META['/']; useEffect(() => { document.title = meta.title; const set = (name, content, attr='name') => { const matches = [...document.head.querySelectorAll(`meta[${attr}="${name}"]`)]; let el = matches[0]; matches.slice(1).forEach((duplicate) => duplicate.remove()); if (!el) { el = document.createElement('meta'); el.setAttribute(attr, name); document.head.appendChild(el); } el.setAttribute('content', content); }; set('description', meta.description); set('og:title', meta.title, 'property'); set('og:description', meta.description, 'property'); set('og:type', 'website', 'property'); set('og:image', 'https://removegreen.video/og-image.png', 'property'); set('twitter:card', 'summary_large_image'); set('twitter:image', 'https://removegreen.video/og-image.png'); let canonical = document.head.querySelector('link[rel="canonical"]'); if (!canonical) { canonical = document.createElement('link'); canonical.rel = 'canonical'; document.head.appendChild(canonical); } canonical.href = `https://removegreen.video${path === '/' ? '/' : path}`; const noindex = ['/account','/payment/success','/payment/cancel','/admin/feedback'].includes(path); set('robots', noindex ? 'noindex,nofollow' : 'index,follow'); let schema = document.head.querySelector('#removegreen-faq-schema'); if (schema) schema.remove(); if (['/','/remove-green-screen-from-video','/green-screen-video-remover','/chroma-key-online','/tools/video-background-changer'].includes(path)) { const faqItems = path === '/tools/video-background-changer' ? BACKGROUND_TOOL_FAQS : FAQS; schema = document.createElement('script'); schema.id = 'removegreen-faq-schema'; schema.type = 'application/ld+json'; schema.textContent = JSON.stringify({'@context':'https://schema.org','@type':'FAQPage',mainEntity:faqItems.map(([name,text])=>({'@type':'Question',name,acceptedAnswer:{'@type':'Answer',text}}))}); document.head.appendChild(schema); } const observer = new MutationObserver(() => { ['description','robots'].forEach((name) => { const matches = [...document.head.querySelectorAll(`meta[name="${name}"]`)]; matches.slice(1).forEach((duplicate) => duplicate.remove()); }); ['og:title','og:description','og:type','og:image'].forEach((property) => { const matches = [...document.head.querySelectorAll(`meta[property="${property}"]`)]; const el = matches[0]; matches.slice(1).forEach((duplicate) => duplicate.remove()); if (!el) return; const values = { 'og:title': meta.title, 'og:description': meta.description, 'og:type': 'website', 'og:image': 'https://removegreen.video/og-image.png' }; el.setAttribute('content', values[property]); }); }); observer.observe(document.head, { childList: true }); return () => observer.disconnect(); }, [path, meta]); return null; }
 function profileInitials(user) {
@@ -1436,11 +1580,56 @@ function planLabel(plan) {
   return plan && plan !== 'free' ? plan.charAt(0).toUpperCase() + plan.slice(1) : 'Free';
 }
 
+const googleAuthSubscribers = new Set();
+let googleAuthSetupPromise = null;
+let googleAuthInitialized = false;
+let activeGoogleAuthSubscriber = null;
+let googleAuthBusySubscriber = null;
+
+function ensureGoogleIdentity() {
+  if (googleAuthSetupPromise) return googleAuthSetupPromise;
+  googleAuthSetupPromise = new Promise((resolve, reject) => {
+    const start = () => fetch('/api/auth/config').then((response) => response.json()).then((body) => {
+      const clientId = body.data?.clientId;
+      if (!clientId || !window.google?.accounts?.id) throw new Error('Google Sign-In is not configured.');
+      if (!googleAuthInitialized) {
+        window.google.accounts.id.initialize({
+          client_id: clientId,
+          ...(/Edg|Edge|Bing/i.test(navigator.userAgent) ? { ux_mode: 'popup' } : { ux_mode: 'redirect', login_uri: `${window.location.origin}/api/auth/google/redirect` }),
+          callback: (response) => activeGoogleAuthSubscriber?.onCredential(response?.credential),
+        });
+        googleAuthInitialized = true;
+      }
+      resolve();
+    }).catch(reject);
+    const existing = document.querySelector('script[data-google-identity]');
+    if (existing) {
+      if (window.google?.accounts?.id) start();
+      else existing.addEventListener('load', start, { once: true });
+    } else {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.dataset.googleIdentity = 'true';
+      script.onload = start;
+      script.onerror = () => reject(new Error('Unable to load Google Sign-In.'));
+      document.head.appendChild(script);
+    }
+  }).catch((error) => {
+    googleAuthSetupPromise = null;
+    throw error;
+  });
+  return googleAuthSetupPromise;
+}
+
 function GoogleLoginButton({ onSignedIn, onLoadingChange }) {
   const buttonRef = useRef(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState('');
   const [profileOpen, setProfileOpen] = useState(false); const [authBusy, setAuthBusy] = useState(false);
+  const authTimerRef = useRef(null);
+  const authSubscriberRef = useRef(null);
 
   const loadProfile = (token) => fetch('/api/account', { credentials: 'include', headers: token ? { Authorization: `Bearer ${token}` } : {} })
     .then((response) => response.ok ? response.json() : null)
@@ -1455,62 +1644,44 @@ function GoogleLoginButton({ onSignedIn, onLoadingChange }) {
     const token = localStorage.getItem('removegreen_token');
     if (token) {
       loadProfile(token).catch(() => {});
-      return undefined;
-    }
-
-    let cancelled = false;
-    fetch('/api/auth/session-token', { credentials: 'include', cache: 'no-store' })
-      .then((response) => response.json())
-      .then((body) => {
-        if (cancelled) return;
-        if (body.data?.token) {
-          localStorage.setItem('removegreen_token', body.data.token);
-          return loadProfile(body.data.token);
-        }
-        return loadProfile(null);
-      })
-      .catch(() => {});
-
-    const loadGoogle = () => fetch('/api/auth/config').then((response) => response.json()).then((body) => {
-      const clientId = body.data?.clientId;
-      if (!clientId || cancelled || !window.google?.accounts?.id || !buttonRef.current) throw new Error('Google Sign-In is not configured.');
-      const edgeLikeBrowser = /Edg|Edge|Bing/i.test(navigator.userAgent);
-      window.google.accounts.id.initialize({
-        client_id: clientId,
-        ...(edgeLikeBrowser ? { ux_mode: 'popup' } : { ux_mode: 'redirect', login_uri: `${window.location.origin}/api/auth/google/redirect` }),
-        callback: async ({ credential }) => {
-          try {
-            const response = await fetch('/api/auth/google', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: credential }) });
-            const result = await response.json();
-            if (!response.ok || !result.data?.token) throw new Error(result.error?.message || 'Google Sign-In failed.');
-            localStorage.setItem('removegreen_token', result.data.token);
-            await loadProfile(result.data.token);
-            setAuthBusy(false); onLoadingChange?.(false);
-            onSignedIn?.();
-          } catch (authError) {
-            setAuthBusy(false); onLoadingChange?.(false);
-            setError(authError.message);
-          }
-        },
-      });
-      window.google.accounts.id.renderButton(buttonRef.current, { theme: 'outline', size: 'medium', text: 'signin_with', shape: 'rectangular', logo_alignment: 'left', width: 150 });
-      if (new URLSearchParams(window.location.search).get('signin') === '1') window.setTimeout(() => window.google.accounts.id.prompt(), 150);
-    });
-    const existing = document.querySelector('script[data-google-identity]');
-    if (existing) {
-      if (window.google?.accounts?.id) loadGoogle();
-      else existing.addEventListener('load', loadGoogle, { once: true });
     } else {
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      script.dataset.googleIdentity = 'true';
-      script.onload = loadGoogle;
-      script.onerror = () => setError('Unable to load Google Sign-In.');
-      document.head.appendChild(script);
+      fetch('/api/auth/session-token', { credentials: 'include', cache: 'no-store' })
+        .then((response) => response.json())
+        .then((body) => {
+          if (body.data?.token) {
+            localStorage.setItem('removegreen_token', body.data.token);
+            return loadProfile(body.data.token);
+          }
+          return loadProfile(null);
+        }).catch(() => {});
     }
-    return () => { cancelled = true; };
+
+    const subscriber = {
+      onCredential: async (credential) => {
+        if (!credential) return;
+        try {
+          const response = await fetch('/api/auth/google', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: credential }) });
+          const result = await response.json();
+          if (!response.ok || !result.data?.token) throw new Error(result.error?.message || 'Google Sign-In failed.');
+          localStorage.setItem('removegreen_token', result.data.token);
+          await loadProfile(result.data.token);
+          window.clearTimeout(authTimerRef.current); authTimerRef.current = null;
+          setAuthBusy(false); onLoadingChange?.(false); activeGoogleAuthSubscriber = null; googleAuthBusySubscriber = null;
+          onSignedIn?.();
+        } catch (authError) {
+          setAuthBusy(false); onLoadingChange?.(false); activeGoogleAuthSubscriber = null; googleAuthBusySubscriber = null;
+          setError(authError instanceof Error ? authError.message : 'Google Sign-In failed.');
+        }
+      },
+    };
+    googleAuthSubscribers.add(subscriber);
+    authSubscriberRef.current = subscriber;
+    ensureGoogleIdentity().catch((error) => setError(error instanceof Error ? error.message : 'Unable to load Google Sign-In.'));
+    return () => {
+      googleAuthSubscribers.delete(subscriber);
+      if (authSubscriberRef.current === subscriber) authSubscriberRef.current = null;
+      if (googleAuthBusySubscriber === subscriber) { googleAuthBusySubscriber = null; activeGoogleAuthSubscriber = null; }
+    };
   }, []);
 
   const logout = async () => {
@@ -1523,11 +1694,27 @@ function GoogleLoginButton({ onSignedIn, onLoadingChange }) {
   };
 
   const beginGoogleLogin = () => {
-    if (window.google?.accounts?.id) {
-      setError(''); setAuthBusy(true); onLoadingChange?.(true);
+    const subscriber = authSubscriberRef.current;
+    if (!subscriber || authBusy || (googleAuthBusySubscriber && googleAuthBusySubscriber !== subscriber)) return;
+    if (!window.google?.accounts?.id && !googleAuthSetupPromise) {
+      setError('Google Sign-In is still loading. Please try again.');
+      return;
+    }
+    setError(''); setAuthBusy(true); onLoadingChange?.(true); activeGoogleAuthSubscriber = subscriber; googleAuthBusySubscriber = subscriber;
+    ensureGoogleIdentity().then(() => {
+      if (activeGoogleAuthSubscriber !== subscriber) return;
       window.google.accounts.id.prompt();
-      window.setTimeout(() => { setAuthBusy(false); onLoadingChange?.(false); }, 10000);
-    } else setError('Google Sign-In is still loading. Please try again.');
+      authTimerRef.current = window.setTimeout(() => {
+        if (activeGoogleAuthSubscriber !== subscriber) return;
+        activeGoogleAuthSubscriber = null; googleAuthBusySubscriber = null;
+        setAuthBusy(false); onLoadingChange?.(false);
+        setError('Google Sign-In was canceled or timed out. You can try again.');
+      }, 10000);
+    }).catch((error) => {
+      activeGoogleAuthSubscriber = null; googleAuthBusySubscriber = null;
+      setAuthBusy(false); onLoadingChange?.(false);
+      setError(error instanceof Error ? error.message : 'Unable to start Google Sign-In.');
+    });
   };
 
   if (profile?.user) {
@@ -1551,7 +1738,7 @@ function GoogleLoginButton({ onSignedIn, onLoadingChange }) {
       </div>}
     </span>;
   }
-  return <span className="google-login-wrap"><button className={`custom-google-login ${authBusy ? 'is-loading' : ''}`} type="button" aria-label="Sign in with Google" disabled={authBusy}>{authBusy ? <span className="google-button-spinner" aria-hidden="true" /> : <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="#4285F4" d="M21.35 12.27c0-.72-.06-1.42-.18-2.09H12v3.96h5.24a4.48 4.48 0 0 1-1.94 2.94v2.45h3.14c1.84-1.7 2.91-4.21 2.91-7.26Z"/><path fill="#34A853" d="M12 21.7c2.63 0 4.84-.87 6.45-2.35l-3.14-2.45c-.87.58-1.98.92-3.31.92-2.54 0-4.7-1.72-5.47-4.03H3.29v2.53A9.74 9.74 0 0 0 12 21.7Z"/><path fill="#FBBC05" d="M6.53 13.79a5.86 5.86 0 0 1 0-3.58V7.68H3.29a9.76 9.76 0 0 0 0 8.64l3.24-2.53Z"/><path fill="#EA4335" d="M12 6.18c1.43 0 2.71.49 3.72 1.45l2.79-2.79C16.84 3.25 14.63 2.3 12 2.3a9.74 9.74 0 0 0-8.71 5.38l3.24 2.53C7.3 7.9 9.46 6.18 12 6.18Z"/></svg>}<span>{authBusy ? 'Signing in…' : 'Sign in'}</span></button><span ref={buttonRef} className="google-login google-login-native" aria-hidden="true" />{error && <span className="auth-error" role="status">{error}</span>}</span>;
+  return <span className="google-login-wrap"><button className={`custom-google-login ${authBusy ? 'is-loading' : ''}`} type="button" aria-label="Sign in with Google" aria-busy={authBusy} disabled={authBusy} onClick={beginGoogleLogin}>{authBusy ? <span className="google-button-spinner" aria-hidden="true" /> : <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="#4285F4" d="M21.35 12.27c0-.72-.06-1.42-.18-2.09H12v3.96h5.24a4.48 4.48 0 0 1-1.94 2.94v2.45h3.14c1.84-1.7 2.91-4.21 2.91-7.26Z"/><path fill="#34A853" d="M12 21.7c2.63 0 4.84-.87 6.45-2.35l-3.14-2.45c-.87.58-1.98.92-3.31.92-2.54 0-4.7-1.72-5.47-4.03H3.29v2.53A9.74 9.74 0 0 0 12 21.7Z"/><path fill="#FBBC05" d="M6.53 13.79a5.86 5.86 0 0 1 0-3.58V7.68H3.29a9.76 9.76 0 0 0 0 8.64l3.24-2.53Z"/><path fill="#EA4335" d="M12 6.18c1.43 0 2.71.49 3.72 1.45l2.79-2.79C16.84 3.25 14.63 2.3 12 2.3a9.74 9.74 0 0 0-8.71 5.38l3.24 2.53C7.3 7.9 9.46 6.18 12 6.18Z"/></svg>}<span>{authBusy ? 'Signing in…' : 'Sign in'}</span></button>{error && <span className="auth-error" role="status">{error}</span>}</span>;
 }
 
 export function Header() { const [menuOpen,setMenuOpen] = useState(false); const closeMenu=()=>setMenuOpen(false); return <header><a className="brand" href="/" aria-label="RemoveGreen home"><img className="brand-mark" src="/favicon-v4.png" alt="" aria-hidden="true" /> RemoveGreen</a><nav className="desktop-nav"><a href="/remove-green-screen-from-video">Tools</a><a href="/pricing">Pricing</a><a href="/docs/credits">Credits Guide</a><a href="/blog">Blog</a></nav><div className="header-actions"><GoogleLoginButton onSignedIn={() => window.location.assign(`/account${window.location.search}`)} /><a className="header-upload" href="/remove-green-screen-from-video">Upload Video</a><button className="menu-toggle" type="button" aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-expanded={menuOpen} onClick={()=>setMenuOpen(v=>!v)}><span/><span/><span/></button></div>{menuOpen&&<nav className="mobile-nav"><a href="/remove-green-screen-from-video" onClick={closeMenu}>Tools</a><a href="/pricing" onClick={closeMenu}>Pricing</a><a href="/docs/credits" onClick={closeMenu}>Credits Guide</a><a href="/blog" onClick={closeMenu}>Blog</a><a href="/account?signin=1#signin" onClick={closeMenu}>Sign in with Google</a></nav>}</header>; }
@@ -1563,7 +1750,7 @@ const HOMEPAGE_FAQS = [
   ['Does RemoveGreen upload my video?', 'Standard Chroma Key processing and ordinary previews are designed to run in your browser and normally do not upload the video. AI Green Screen Cleanup is different: choosing it uploads the video for temporary processing.'],
   ['Which video formats are supported?', 'You can upload MP4, MOV, or WebM video files up to 500MB.'],
   ['Can I replace the background?', 'Yes. In the background editor you can preview a solid color, image, or video behind the keyed subject, then export the composited result as an MP4.'],
-  ['What is AI Enhance?', 'AI Enhance is an optional cleanup pass for difficult edges, hair, motion blur, and green spill. It requires sign-in and shows the duration and Credits cost before confirmation; the current limit is 60 seconds.'],
+  ['What is AI Enhance?', 'AI Enhance is an optional cleanup pass for difficult edges, hair, motion blur, and green spill. It requires sign-in and shows the duration and Credits cost before confirmation; there is no fixed duration limit.'],
 ];
 
 function FAQFeatureIcon({ type }) {
@@ -1611,7 +1798,7 @@ function FAQSection07() {
 }
 
 export function Footer() { return <footer><div><a className="brand" href="/">RemoveGreen</a><p>Browser-first green screen removal for video creators.</p></div><div className="footer-links"><a href="/pricing">Pricing</a><a href="/docs/credits">Credits Guide</a><a href="/blog">Blog</a><a href="/green-screen-video-remover">Green Screen Remover</a><a href="/feedback">Feedback</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/refund">Refunds</a><a href="/cookie-policy">Cookies</a><a href="/acceptable-use">Acceptable Use</a><a href="/disclaimer">Disclaimer</a><a href="/contact">Contact</a></div></footer>; }
-function PartnerLinks() { return <section className="partner-links" aria-label="Partner links"><div className="partner-links-inner"><p className="partner-links-label">Partner Links</p><div className="partner-links-track"><a className="partner-link-card" href="https://submitaitools.org/removegreen-video/" target="_blank" rel="noopener noreferrer"><img src="https://submitaitools.org/static_submitaitools/images/submitaitools.png" alt="removegreen.video" style={{ borderRadius: '10px', width: '200px', height: '60px' }} /></a><a className="partner-link-card" href="https://thesaasdir.com/product/remove-green?ref=badge" target="_blank" rel="dofollow noopener noreferrer"><img src="https://thesaasdir.com/badge/remove-green.svg" alt="Featured on TheSaaSDir" width="160" height="44" /></a><a className="partner-link-card" href="https://saaslineup.com/product/remove-green?ref=badge" target="_blank" rel="dofollow noopener noreferrer"><img src="https://saaslineup.com/badge/remove-green.svg" alt="Featured on SaaSLineup" width="160" height="44" /></a><a className="partner-link-card" href="https://twelve.tools" target="_blank" rel="dofollow noopener noreferrer"><img src="https://twelve.tools/badge2-dark.svg" alt="Featured on Twelve Tools" width="148" height="40" /></a><a className="partner-link-card" href="https://doforai.tools" target="_blank" rel="dofollow noopener noreferrer"><img src="https://doforai.tools/badge/feature-badge-dark.webp" alt="Featured on doforai.tools" width="172" height="54" /></a></div></div></section>; }
+function PartnerLinks() { return <section className="partner-links" aria-label="Partner links"><div className="partner-links-inner"><p className="partner-links-label">Partner Links</p><div className="partner-links-track"><a className="partner-link-card" href="https://submitaitools.org/removegreen-video/" target="_blank" rel="noopener noreferrer"><img src="https://submitaitools.org/static_submitaitools/images/submitaitools.png" alt="removegreen.video" style={{ borderRadius: '10px', width: '200px', height: '60px' }} /></a><a className="partner-link-card" href="https://thesaasdir.com/product/remove-green?ref=badge" target="_blank" rel="dofollow noopener noreferrer"><img src="https://thesaasdir.com/badge/remove-green.svg" alt="Featured on TheSaaSDir" width="160" height="44" /></a><a className="partner-link-card" href="https://saaslineup.com/product/remove-green?ref=badge" target="_blank" rel="dofollow noopener noreferrer"><img src="https://saaslineup.com/badge/remove-green.svg" alt="Featured on SaaSLineup" width="160" height="44" /></a><a className="partner-link-card" href="https://twelve.tools" target="_blank" rel="dofollow noopener noreferrer"><img src="https://twelve.tools/badge2-dark.svg" alt="Featured on Twelve Tools" width="148" height="40" /></a><a className="partner-link-card" href="https://altern.ai/ai/removegreen" target="_blank" rel="noopener noreferrer"><img src="https://data.altern.ai/alternbadge.png" alt="Featured on Altern" width="150" height="32" /></a><a className="partner-link-card" href="https://www.startupinspire.com" target="_blank" rel="noopener noreferrer"><img src="https://www.startupinspire.com/images/badge_1.svg" alt="Featured on Startup Inspire" /></a><a className="partner-link-card" href="https://www.toolbit.ai/ai-tool/removegreen-video?ref=embed" target="_blank" rel="dofollow noopener noreferrer" data-tb-secret="72164b2ef88d14dca98727618e44e5624b446d8f964fba70"><img src="https://cdn.toolbit.ai/external-share-img/dark-featured.svg" alt="Featured on Toolbit.ai - RemoveGreen" style={{ display: 'block', width: '250px', height: '76px' }} width="250" height="76" /></a><a className="partner-link-card" href="https://doforai.tools/" target="_blank" rel="dofollow noopener noreferrer"><img src="https://doforai.tools/badge/feature-badge-dark.webp" alt="Featured on doforai.tools" width="172" height="54" /></a><a className="partner-link-card" href="https://shinylaunch.com/product/removegreen" target="_blank" rel="noopener noreferrer"><img src="https://shinylaunch.com/assets/images/badge-dark.png" alt="Listed on ShinyLaunch" height="54" /></a><a className="partner-link-card" href="https://www.aiwizard.ai/" target="_blank" title="RemoveGreen on aiwizard"><img src="https://www.aiwizard.ai/badges/featured-on-aiwizard-light.svg" alt="RemoveGreen featured on aiwizard, the AI tools directory" width="250" height="54" /></a><a className="partner-link-card" href="https://founderkit.com">Founderkit</a><a className="partner-link-card" target="_blank" href="https://huntstartup.com"><img src="https://huntstartup.com/badge-dark.svg" alt="Hunt Startup" height="54" /></a><a className="partner-link-card" href="https://submitmysaas.com" target="_blank" title="Powered by SubmitMySaaS"><img src="https://submitmysaas.com/images/badges/powered-by-dark.png" alt="Powered by SubmitMySaaS" width="150" height="44" /></a><a className="partner-link-card" href="https://nextlaunch.io/projects/removegreen" target="_blank" title="Featured on Next Launch"><img src="https://nextlaunch.io/images/badges/nextlaunch-badge-dark.svg" alt="Featured on Next Launch" width="175" height="54" /></a><a className="partner-link-card" href="https://sharefast.co/?ref=rhs1zv0uejiebfl9" target="_blank" rel="noopener noreferrer"><img src="https://sharefast.co/sharefast-featured-badge.svg" alt="Featured on Share Fast" width="220" height="68" /></a></div></div></section>; }
 function PricingPage() {
   const plans = [
     { name: 'Free', price: '$0', credits: '0 monthly Credits', audience: 'For trying the workflow', features: ['Browser-first Chroma Key', 'Transparent WebM up to 720p', 'Up to 30 seconds', 'No watermark'], href: '/remove-green-screen-from-video', label: 'Start Free' },
@@ -1631,7 +1818,7 @@ function PricingPage() {
     ['Transparent WebM, 1080p, up to 60 sec', '2 Credits per 5-second block'],
     ['Background MP4, 720p, up to 30 sec', 'No Credits'],
     ['Background MP4, 1080p, up to 30 sec', '2 Credits per 5-second block'],
-    ['AI Enhance, up to 60 sec', '13 Credits per 5-second block'],
+    ['AI Enhance, no fixed duration limit', '13 Credits per 5-second block'],
   ];
   const comparisonRows = [
     ['Best for', 'Trying the workflow', 'Occasional exports', 'Regular creator work', 'Frequent production'],
@@ -1652,7 +1839,7 @@ function PricingPage() {
   ];
   return <>
     <section className="pricing-hero page-hero"><span className="eyebrow">PRICING</span><h1>Simple Pricing. More Creative Freedom.</h1><p>Start free with green screen removal. Upgrade when you need higher-resolution exports and AI-powered cleanup.</p></section>
-    <section className="pricing-plans" aria-labelledby="pricing-plans-title"><div className="pricing-section-heading"><span className="eyebrow">CHOOSE YOUR PLAN</span><h2 id="pricing-plans-title">A clear path from first test to full workflow.</h2></div><div className="pricing-grid">{plans.map((plan) => <article className={`price-card ${plan.recommended ? 'popular' : ''}`} key={plan.name}>{plan.recommended && <b className="popular-label">Recommended</b>}<div className="price-card-top"><h3>{plan.name}</h3><span className="price-audience">{plan.audience}</span></div><strong>{plan.price}<small>{plan.name === 'Free' ? '' : '/ month'}</small></strong><p className="price-credits">{plan.credits}</p><ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul><a className="primary-button" href={plan.href} onClick={() => trackEvent('select_plan', { plan: plan.name.toLowerCase(), source: 'pricing' })}>{plan.label} <span aria-hidden="true">→</span></a></article>)}</div></section>
+    <section className="pricing-plans" aria-labelledby="pricing-plans-title"><div className="pricing-section-heading"><span className="eyebrow">CHOOSE YOUR PLAN</span><h2 id="pricing-plans-title">A clear path from first test to full workflow.</h2></div><div className="pricing-grid">{plans.map((plan) => <article className={`price-card ${plan.recommended ? 'popular' : ''}`} key={plan.name}>{plan.recommended && <b className="popular-label">Recommended</b>}<div className="price-card-top"><h3>{plan.name}</h3><span className="price-audience">{plan.audience}</span></div><strong>{plan.price}<small>{plan.name === 'Free' ? '' : '/ month'}</small></strong><p className="price-credits">{plan.credits}</p><ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul><PlanCheckoutButton key={plan.name} plan={plan} source="pricing" className="primary-button">{plan.label} <span aria-hidden="true">→</span></PlanCheckoutButton></article>)}</div></section>
     <section className="credit-section content-section" aria-labelledby="credits-title"><div className="pricing-section-heading"><span className="eyebrow">CREDITS</span><h2 id="credits-title">Know Exactly What Your Credits Can Do.</h2><p>See how Credits are used for different video processing tasks.</p></div><div className="credit-card-grid">{creditCards.map((card) => <article className="credit-info-card" key={card.title}><span className="credit-card-index">0{creditCards.indexOf(card) + 1}</span><h3>{card.title}</h3><p>{card.detail}</p><dl><div><dt>Billing basis</dt><dd>{card.basis}</dd></div><div className="credit-example"><dt>Example calculation</dt><dd><strong>{card.example}</strong></dd></div></dl></article>)}</div><details className="credit-rates-disclosure"><summary>View All Credit Rates <span aria-hidden="true">↓</span></summary><div className="credit-rates-table"><div className="credit-rate-row credit-rate-header"><span>Operation</span><span>Credits</span></div>{creditRates.map(([operation, rate]) => <div className="credit-rate-row" key={operation}><span>{operation}</span><strong>{rate}</strong></div>)}</div></details></section>
     <section className="credit-policy-section content-section" aria-labelledby="credit-policy-title"><div className="pricing-section-heading"><span className="eyebrow">MONTHLY CREDIT POLICY</span><h2 id="credit-policy-title">Credits are for the current calendar month.</h2><p>Unused monthly Credits expire at month-end. Your active plan is checked at the start of the next month and its allowance is issued for that month.</p></div><div className="credit-policy-grid"><article><strong>During the month</strong><p>New purchases and upgrades add Credits to your existing balance. Starter followed by Creator adds 200 + 1,000 Credits in the same month.</p></article><article><strong>At month-end</strong><p>Unused monthly Credits expire. Credits reserved for an active job remain protected until the job finishes or fails.</p></article><article><strong>At the next rollover</strong><p>Your current active plan determines the new monthly allowance: Starter 200, Creator 1,000, or Pro 2,000 Credits.</p></article></div><a className="text-link" href="/docs/credits">Read the full Credits Guide →</a></section>
     <section className="compare-section content-section" aria-labelledby="compare-title"><div className="pricing-section-heading"><span className="eyebrow">COMPARE PLANS</span><h2 id="compare-title">Find the Right Plan for Your Workflow.</h2><p>Choose the plan that fits how often you create.</p></div><div className="plan-compare-wrap"><table className="plan-compare"><thead><tr><th scope="col">Plan detail</th>{plans.map((plan) => <th scope="col" key={plan.name}>{plan.name}</th>)}</tr></thead><tbody>{comparisonRows.map(([label, ...values]) => <tr key={label}><th scope="row">{label}</th>{values.map((value, index) => <td key={`${label}-${index}`}>{value}</td>)}</tr>)}</tbody></table></div></section>
@@ -2076,6 +2263,21 @@ function WhyRemoveGreen() {
   ];
   return <section className="landing-section why-section" id="why-removegreen" data-section="why-removegreen"><div className="why-header"><span className="eyebrow">SECTION 06 / WHY REMOVEGREEN</span><h2>Why RemoveGreen?</h2><p>Remove the green. Keep your subject. Create the video you need.</p></div><div className="why-grid">{reasons.map(([icon, title, text]) => <article className="why-card" key={title}><WhyIcon type={icon} /><h3>{title}</h3><p>{text}</p></article>)}</div><a className="why-cta" href="/remove-green-screen-from-video">Try It Free <span aria-hidden="true">→</span></a></section>;
 }
+function HomeGuideSection() {
+  return <section className="landing-section home-guide-section" id="remove-green-guide" aria-labelledby="remove-green-guide-title">
+    <div className="section-intro home-guide-intro">
+      <span className="eyebrow">REMOVE GREEN, YOUR WAY</span>
+      <h2 id="remove-green-guide-title">A clearer path from green-screen footage to a finished video.</h2>
+      <p>RemoveGreen is built for the moment when a useful clip is trapped behind a green background. You can remove green in your browser, inspect the edges, and decide whether the final result should stay transparent or use a new background.</p>
+    </div>
+    <div className="home-guide-grid">
+      <article><span className="home-guide-number">01</span><h3>Remove green without a complicated timeline</h3><p>Upload MP4, MOV, or WebM footage, pick the green color, and adjust Strength, Edge, and Spill Removal. The focused workflow helps you remove green backgrounds without opening a full video editor.</p><a href="/remove-green-screen-from-video">Open the green screen remover <span aria-hidden="true">→</span></a></article>
+      <article><span className="home-guide-number">02</span><h3>Choose transparency or a replacement scene</h3><p>When you need a compositing asset, export transparent WebM with an alpha channel. When you need a ready-to-share clip, replace the green screen with a solid color, image, or video background and export an MP4.</p><a href="/tools/video-background-changer">Explore background replacement <span aria-hidden="true">→</span></a></article>
+      <article><span className="home-guide-number">03</span><h3>Check the edges before you export</h3><p>Hair, motion blur, uneven lighting, and green spill can change the result. Preview the keyed subject on a contrasting background, refine the controls, and use optional AI Enhance only when the edge genuinely needs extra cleanup.</p><a href="/blog">Read green-screen guides <span aria-hidden="true">→</span></a></article>
+    </div>
+    <div className="home-guide-note"><strong>What does “remove green” mean?</strong><p>It means isolating the subject from the green screen so the background becomes transparent or can be replaced. RemoveGreen keeps that decision visible: you can preview the result first, understand the export type, and avoid mistaking a black player background for lost transparency.</p></div>
+  </section>;
+}
 function ExplainerVideoCompare({ before, background, beforeAlt, afterAlt, scene, title, text }) {
   const [position, setPosition] = useState(25);
   const beforeRef = useRef(null);
@@ -2328,7 +2530,7 @@ function FifthScreen({ onFile, error }) {
   </section>;
 }
 
-function HomePage() { const [file, setFile] = useState(null); const [error, setError] = useState(''); const uploadRef = useRef(null); return <>{file ? <Editor file={file} editorMode="remover" onReset={()=>{setFile(null); clearVideoDraft();}} onReplaceFile={(nextFile)=>persistUpload(setFile,setError,nextFile,'')} /> : <><section className="hero"><div className="hero-copy"><span className="eyebrow">ONLINE VIDEO TOOL</span><h1>Remove Green Screen<br /><em>From Video Online</em></h1><p>Remove green backgrounds from videos in seconds. Remove green screen footage online, then export transparent video or replace the background with a color, image, or video.</p><div className="hero-upload" id="upload" ref={uploadRef}><Upload onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/></div><div className="trust-line"><span>✓ Free 720p</span><span>✓ No watermark</span><span>✓ No signup</span></div><small className="privacy-note"><Icon>◉</Icon> Standard removal runs locally in your browser.</small></div><MarketingPreview onUpload={()=>uploadRef.current?.scrollIntoView({behavior:'smooth'})}/></section><section className="proof-strip" aria-label="Trust signals"><span>Browser-first processing</span><span>Free transparent export</span><span>No watermark</span><span>Built for creators</span></section><FeatureShowcaseInteractive /><HowItWorks /><UseCases /><FifthScreen onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/><WhyRemoveGreen /><FAQSection07 /></>}<Footer />{!file && <PartnerLinks />}</>; }
+function HomePage() { const [file, setFile] = useState(null); const [error, setError] = useState(''); const uploadRef = useRef(null); return <>{file ? <Editor file={file} editorMode="remover" onReset={()=>{setFile(null); clearVideoDraft();}} onReplaceFile={(nextFile)=>persistUpload(setFile,setError,nextFile,'')} /> : <><section className="hero"><div className="hero-copy"><span className="eyebrow">ONLINE VIDEO TOOL</span><h1>Remove Green Screen<br /><em>From Video Online</em></h1><p>Remove green backgrounds from videos in seconds. Remove green screen footage online, then export transparent video or replace the background with a color, image, or video.</p><div className="hero-upload" id="upload" ref={uploadRef}><Upload onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/></div><div className="trust-line"><span>✓ Free 720p</span><span>✓ No watermark</span><span>✓ No signup</span></div><small className="privacy-note"><Icon>◉</Icon> Standard removal runs locally in your browser.</small></div><MarketingPreview onUpload={()=>uploadRef.current?.scrollIntoView({behavior:'smooth'})}/></section><section className="proof-strip" aria-label="Trust signals"><span>Browser-first processing</span><span>Free transparent export</span><span>No watermark</span><span>Built for creators</span></section><FeatureShowcaseInteractive /><HowItWorks /><UseCases /><FifthScreen onFile={(f,e)=>persistUpload(setFile,setError,f,e)} error={error}/><WhyRemoveGreen /><HomeGuideSection /><FAQSection07 /></>}<>{!file && <PartnerLinks />}<Footer /></></>; }
 function CreditUsageTable({ rows = [] }) {
   const featureMeta = {
     express_export: { label: 'Express Export', className: 'express' },

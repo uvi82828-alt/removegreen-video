@@ -36,7 +36,7 @@ function validateDuration(durationSeconds: number, maxDurationSeconds: number): 
 }
 
 export function calculateAiEnhanceCredits(config: AiPricingConfig, durationSeconds: number): number {
-  validateDuration(durationSeconds, config.aiEnhance.maxDurationSeconds);
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('Duration must be greater than 0 seconds');
   if (config.aiEnhance.creditsPer5Seconds === 13) return calculateSharedAiEnhanceCredits(durationSeconds);
   return Math.ceil(durationSeconds / 5) * config.aiEnhance.creditsPer5Seconds;
 }
